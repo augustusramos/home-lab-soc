@@ -1,0 +1,28 @@
+# Vagrant
+.vagrant/
+*.box
+
+# VirtualBox / discos
+*.vdi
+*.vmdk
+*.vhd
+*.ova
+
+# Segredos — NUNCA commitar
+.env
+*.key
+*.pem
+*_secret*
+credentials*
+
+# Logs e artefatos locais
+*.log
+logs/
+captures/
+*.pcap
+*.pcapng
+
+# SO
+Thumbs.db
+Desktop.ini
+.DS_Store
