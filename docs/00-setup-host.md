@@ -66,11 +66,39 @@ systeminfo | Select-String -Pattern "Hyper-V"  # deve pedir os REQUISITOS,
 Esperado: `0`. Se ainda for `1` ou `2`, me avise (pode haver política de grupo ou
 Credential Guard persistente).
 
+### Troubleshooting: VBS continua em `2` depois de tudo acima
+
+Foi o que aconteceu neste notebook (Windows 11 **Home**). Na ordem em que apareceu:
+
+1. **`Microsoft-Hyper-V-All` dá "recurso desconhecido"** — normal no Home (não existe
+   Hyper-V lá). Basta o `VirtualMachinePlatform` / `HypervisorPlatform` desligados.
+2. **`bcdedit` sem a linha `hypervisorlaunchtype`** — aplicar explicitamente na
+   entrada atual: `bcdedit /set "{current}" hypervisorlaunchtype off`.
+3. **Chave de VBS ligada por padrão do SO** (`WasEnabledBy = 1`):
+   `Set-ItemProperty HKLM:\SYSTEM\CurrentControlSet\Control\DeviceGuard -Name EnableVirtualizationBasedSecurity -Value 0`
+4. **Windows Hello / Enhanced Sign-in Security (ESS)** — o culpado final. Mesmo sem
+   câmera IR nem leitor de digital, `DeviceGuard\Scenarios\WindowsHello\Enabled = 1`
+   mantinha o KeyGuard/Secure Kernel rodando e, com ele, o hipervisor:
+   ```powershell
+   # PowerShell como Administrador
+   Set-ItemProperty HKLM:\SYSTEM\CurrentControlSet\Control\DeviceGuard\Scenarios\WindowsHello -Name Enabled -Value 0
+   ```
+   Após reiniciar, o Windows pede para **recriar o PIN** (esperado).
+
+Diagnóstico útil (não precisa de admin):
+```powershell
+Get-ItemProperty HKLM:\SYSTEM\CurrentControlSet\Control\DeviceGuard\Scenarios\KeyGuard\Status |
+  Select-Object IsSecureKernelRunning, KeyGuardEnabled, CredGuardEnabled
+Get-Service HvHost   # Running = hipervisor ainda ativo
+```
+
 ### Reverter (se um dia quiser o Hyper-V/WSL2/Docker de volta)
 ```powershell
 bcdedit /set hypervisorlaunchtype auto
 Enable-WindowsOptionalFeature -Online -FeatureName Microsoft-Hyper-V-All -NoRestart
 Enable-WindowsOptionalFeature -Online -FeatureName VirtualMachinePlatform -NoRestart
+Set-ItemProperty HKLM:\SYSTEM\CurrentControlSet\Control\DeviceGuard -Name EnableVirtualizationBasedSecurity -Value 1
+Set-ItemProperty HKLM:\SYSTEM\CurrentControlSet\Control\DeviceGuard\Scenarios\WindowsHello -Name Enabled -Value 1
 # reativar Integridade de Memória pela mesma tela, depois reiniciar
 ```
 
@@ -107,8 +135,8 @@ Esperado: `7.2.20r175154` (ou superior).
 
 ## ✅ Checklist da Fase 0
 
-- [ ] Hyper-V/VBS desativado e `VirtualizationBasedSecurityStatus = 0` após reboot
-- [ ] `systeminfo` não mostra mais "Hipervisor detectado"
-- [ ] `VBoxManage --version` responde
+- [x] Hyper-V/VBS desativado e `VirtualizationBasedSecurityStatus = 0` após reboot
+- [x] `systeminfo` não mostra mais "Hipervisor detectado"
+- [x] `VBoxManage --version` responde
 
 Quando os três estiverem OK, seguimos para a **Fase 2 (pfSense)**.
