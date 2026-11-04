@@ -17,11 +17,20 @@ console/shell do próprio pfSense.
 
 1. Baixe o instalador **pfSense CE** (Community Edition): https://www.pfsense.org/download/
    - Arquitetura: **AMD64**, Installer: **ISO (DVD)**.
-2. Descompacte o `.gz` → você terá um `.iso`.
-3. Guarde o caminho, ex.: `C:\Users\gutof\Downloads\pfSense.iso`.
+   - Baixe também o `.sha256` publicado ao lado do arquivo.
+2. Verifique o hash **antes** de descompactar:
+   ```powershell
+   Get-FileHash .\pfSense-CE-2.7.2-RELEASE-amd64.iso.gz -Algorithm SHA256
+   Get-Content  .\pfSense-CE-2.7.2-RELEASE-amd64.iso.gz.sha256   # devem ser iguais
+   ```
+3. Descompacte o `.gz` numa pasta **dedicada e fora do OneDrive** (evita sincronizar
+   ~830 MB). Neste lab: `C:\Users\gutof\lab-isos\pfsense\pfSense-CE-2.7.2-RELEASE-amd64.iso`.
 
 > Baixe só do site oficial. O arquivo é tratado como dado não confiável até a
 > instalação — não execute nada de dentro dele no host.
+>
+> Versão usada na instalação: **pfSense CE 2.7.2**, atualizada depois para a última
+> estável — neste lab, 2.9.0-RELEASE (seção 2.5.2).
 
 ---
 
@@ -33,7 +42,7 @@ Ajuste `$iso` para o caminho do seu download.
 ```powershell
 $vbox = "C:\Program Files\Oracle\VirtualBox\VBoxManage.exe"
 $vm   = "pfSense"
-$iso  = "C:\Users\gutof\Downloads\pfSense.iso"   # <-- ajuste
+$iso  = "C:\Users\gutof\lab-isos\pfsense\pfSense-CE-2.7.2-RELEASE-amd64.iso"   # <-- ajuste
 $disk = "C:\Users\gutof\VirtualBox VMs\$vm\$vm.vdi"
 
 # Criar e registrar a VM
@@ -75,7 +84,9 @@ $disk = "C:\Users\gutof\VirtualBox VMs\$vm\$vm.vdi"
 Na janela da VM:
 
 1. Aceite os termos, escolha **Install**.
-2. Particionamento: **Auto (ZFS)** ou **Auto (UFS)** — para o lab, UFS é mais leve.
+2. Particionamento: **Auto (UFS)** — escolhido neste lab. O padrão do instalador é
+   ZFS, mas UFS consome menos RAM e é suficiente para um disco virtual de 10 GB
+   (a proteção contra corrupção do ZFS importa menos aqui: temos snapshots do VirtualBox).
 3. Disco: selecione o VDI de 10 GB.
 4. Ao terminar, escolha **Reboot**. Quando reiniciar, **remova a ISO**:
    ```powershell
@@ -100,32 +111,122 @@ No menu do console, opção **1) Assign Interfaces**:
 
 | Interface | IPv4 | Máscara (/) | DHCP upstream | DHCP server no pfSense |
 |---|---|---|---|---|
-| WAN (em0) | via DHCP | — | **sim** (pega IP da NAT do VBox) | não |
-| LAN (em1) | `10.0.10.1` | `24` | não | opcional (ver abaixo) |
-| OPT1/DMZ (em2) | `10.0.20.1` | `24` | não | opcional |
-| OPT2/ATT (em3) | `10.0.30.1` | `24` | não | opcional |
+| WAN (em0) | via DHCP (`10.0.2.15`) | — | **sim** (pega IP da NAT do VBox) | não |
+| LAN (em1) | `10.0.10.1` | `24` | não | não |
+| OPT1/DMZ (em2) | `10.0.20.1` | `24` | não | não |
+| OPT2/ATT (em3) | `10.0.30.1` | `24` | não | **sim — `10.0.30.100`–`.200`** |
 
 Para cada interface interna, ao configurar o IP o pfSense pergunta se quer habilitar
-**DHCP server** — você pode habilitar com um range pequeno (ex. LAN `10.0.10.100`–`.150`)
-para facilitar, **mas** como vamos usar IPs fixos nos alvos (via Vagrant/estático),
-pode deixar sem DHCP e atribuir manualmente. Recomendo:
-- **LAN/DMZ/ATT sem DHCP** (IPs fixos nos alvos) → ambiente mais previsível e realista.
+**DHCP server**. Decisão deste lab:
+- **LAN e DMZ sem DHCP** — os alvos e o Wazuh têm IP fixo (Vagrant/estático), o que
+  deixa o ambiente previsível e os logs fáceis de correlacionar.
+- **ATT com DHCP `10.0.30.100`–`.200`** — conveniência para ligar VMs atacantes
+  extras sem configurar IP na mão. O Kali principal continua fixo em `10.0.30.10`,
+  fora do range, então não há conflito.
 
 Quando perguntar "revert to HTTP for webConfigurator" → **n** (mantém HTTPS).
+
+Validação: no shell do pfSense (opção **8**), `ping -c 3 8.8.8.8` deve responder pela WAN.
+
+---
+
+## 2.4.1 Snapshot da instalação limpa
+
+Antes de mexer em qualquer coisa pela GUI, tire um snapshot para poder voltar:
+
+```powershell
+& "C:\Program Files\Oracle\VirtualBox\VBoxManage.exe" snapshot pfSense take "2.7.2-limpo" --live
+```
 
 ---
 
 ## 2.5 Acessar o webConfigurator
 
-A GUI do pfSense só é alcançável de dentro de uma rede interna. O jeito mais simples:
-ligue **temporariamente** a VM do Kali (ou Ubuntu) na `lab-lan` com IP `10.0.10.50` e
-acesse pelo navegador dela: `https://10.0.10.1`.
+As interfaces internas (`intnet`) não são alcançáveis pelo host. Em vez de colocar o
+host numa rede do lab, usamos um **port forward do VirtualBox na NIC NAT (WAN)**, preso
+ao loopback do host:
 
-- Login inicial: **admin / pfsense** → o assistente vai forçar a troca de senha.
-  Guarde a nova senha no seu `.env` (local, não commitado).
-- Rode o **Setup Wizard**: hostname `pfsense`, domínio `lab.local`, DNS pode deixar
-  o padrão. Desmarque "Block private networks" e "Block bogon networks" na WAN
-  (estamos atrás de NAT, não é internet real).
+```
+navegador do host → 127.0.0.1:8444 → (NAT do VBox) → WAN 10.0.2.15:443 → webConfigurator
+```
+
+Só o próprio host alcança essa porta (nada na rede Wi-Fi/física), e o host continua
+fora da LAN/DMZ/ATT.
+
+### 2.5.1 Configurar o acesso
+
+**1. Port forward (host, PowerShell)** — com a VM ligada use `controlvm`; desligada,
+`modifyvm $vm --natpf1 "..."`:
+```powershell
+& "C:\Program Files\Oracle\VirtualBox\VBoxManage.exe" controlvm pfSense natpf1 "webgui,tcp,127.0.0.1,8444,,443"
+```
+
+**2. Liberar a GUI na WAN (console do pfSense, opção 8 → shell).** Por padrão a WAN
+bloqueia tudo que entra **e** bloqueia origens RFC1918 ("Block private networks").
+Pelo port forward, as conexões chegam com origem `10.0.2.2` (o gateway da NAT do VBox),
+que é privada — então as duas coisas precisam ser tratadas:
+```sh
+# regra permanente: só o host (via NAT do VBox) alcança a GUI na WAN
+easyrule pass wan tcp 10.0.2.2 10.0.2.15 443
+# desliga o pf TEMPORARIAMENTE, até a próxima recarga de regras (o wizard recarrega)
+pfctl -d
+```
+
+**3. Setup Wizard** em `https://127.0.0.1:8444` (aceite o certificado autoassinado):
+- Login inicial: **admin / pfsense** → o assistente força a troca de senha.
+  Guarde a nova senha no seu `.env` (local, não commitado — ver `.env.example`).
+- Hostname `pfsense`, domínio `lab.local`, DNS pode deixar o padrão.
+- Na WAN, **desmarque** "Block RFC1918 Private Networks" e "Block bogon networks"
+  (a WAN está atrás da NAT do VirtualBox, não na internet real).
+- Ao concluir, o wizard recarrega as regras e reativa o pf. O acesso continua
+  funcionando por causa da regra do `easyrule`.
+
+**4. Conferir o hostname** em *System → General Setup*: deve ficar **`pfsense`** +
+domínio **`lab.local`** (FQDN `pfsense.lab.local`). Neste lab o valor do wizard não
+ficou como esperado e foi corrigido aqui — vale conferir sempre.
+
+**5. Validar:** `Status → Filter Reload` não deve cortar o acesso, e em
+*Firewall → Rules → WAN* deve aparecer a regra `pass TCP 10.0.2.2 → 10.0.2.15:443`.
+
+> ✅ Validado neste lab: com `easyrule` + `pfctl -d`, o wizard concluiu e o acesso
+> sobreviveu ao reload das regras.
+
+> **Por que não "allow all" na WAN?** Funcionaria (só portas encaminhadas chegam à
+> WAN), mas regra específica é o hábito certo — e documenta exatamente o que está exposto.
+
+### 2.5.2 Atualizar para a última versão estável do CE
+
+Fazer **antes** de instalar pacotes (Suricata): pacotes são compilados por versão.
+
+1. Snapshot já existe (`2.7.2-limpo`, seção 2.4.1).
+2. *System → Update* → **Branch: Latest stable** → *Confirm*. (Alternativa: console,
+   opção **13) Update from console**.)
+3. A VM reinicia (às vezes 2×). Confirme a nova versão no *Dashboard*.
+4. **Repita** até o *System → Update* mostrar "latest version": o upgrade é em
+   **degraus** — a versão seguinte só aparece depois de instalar a intermediária.
+
+Caminho real neste lab: **2.7.2 → 2.8.1 → 2.9.0-RELEASE** (a 2.9.0 só foi oferecida
+depois de estar na 2.8.1). Ao final, as 4 interfaces voltaram sem mudança de nome.
+
+### 2.5.3 Snapshots
+
+Tire um snapshot **antes e depois de cada degrau** do upgrade. Prefira o
+`VBoxManage` e **confira com `snapshot list`** — neste lab, snapshots feitos pela GUI
+não foram gravados e só se percebeu depois:
+
+```powershell
+$vbox = "C:\Program Files\Oracle\VirtualBox\VBoxManage.exe"
+& $vbox snapshot pfSense take "ce-<versao>" --live --description "..."
+& $vbox snapshot pfSense list     # confirme que apareceu
+```
+
+| Snapshot | Estado |
+|---|---|
+| `2.7.2-limpo` | 2.7.2 recém-instalado, IPs pelo console, antes da GUI |
+| `ce-2.9.0` | 2.9.0-RELEASE, wizard concluído, hostname corrigido, **antes do Suricata** |
+
+> Não há snapshot intermediário da 2.8.1. Se o 2.9.0 der problema, a volta é para o
+> `2.7.2-limpo` (e repetir wizard + upgrade).
 
 ---
 
@@ -184,11 +285,14 @@ que já tem decoders nativos para Suricata. Deixo o passo detalhado na doc do Wa
 
 ## ✅ Checklist da Fase 2
 
-- [ ] VM pfSense criada com 4 NICs (NAT + lab-lan + lab-dmz + lab-att)
-- [ ] pfSense instalado, ISO removida
-- [ ] Interfaces atribuídas: WAN/em0, LAN/em1, DMZ/em2, ATT/em3
-- [ ] IPs: LAN 10.0.10.1, DMZ 10.0.20.1, ATT 10.0.30.1
-- [ ] webConfigurator acessível, senha trocada (salva no `.env`)
+- [x] VM pfSense criada com 4 NICs (NAT + lab-lan + lab-dmz + lab-att)
+- [x] pfSense instalado, ISO removida
+- [x] Interfaces atribuídas: WAN/em0, LAN/em1, DMZ/em2, ATT/em3
+- [x] IPs: LAN 10.0.10.1, DMZ 10.0.20.1, ATT 10.0.30.1 (DHCP só na ATT, .100–.200)
+- [x] Snapshot `2.7.2-limpo`
+- [x] webConfigurator acessível via `https://127.0.0.1:8444`, senha trocada (salva no `.env`)
+- [x] Hostname `pfsense.lab.local`; Block RFC1918/bogon desmarcados na WAN
+- [x] Atualizado para a última estável (2.7.2 → 2.8.1 → **2.9.0-RELEASE**) + snapshot `ce-2.9.0`
 - [ ] Regras de firewall aplicadas
 - [ ] Suricata instalado, rulesets ET Open baixados, rodando em DMZ e ATT
 - [ ] Teste: de um host na ATT, `ping 10.0.20.10` (DVWA) depois de subir o Ubuntu —
