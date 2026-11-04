@@ -34,18 +34,29 @@ não aplicada), então o `pf` descarta tudo silenciosamente na entrada da interf
 Mesmo com 100% do tráfego bloqueado, o Suricata da **interface ATT** alertou: no
 pfSense ele captura os pacotes **antes** do filtro `pf`.
 
-Alertas observados (*Services → Suricata → Alerts*, interface ATT):
+Alertas observados (*Services → Suricata → Alerts*, interface ATT) — **10 alertas,
+5 assinaturas**, todos `10.0.30.100 → 10.0.20.1`, TCP, prioridade 2:
 
-| Porta | Serviço | Família da assinatura |
-|---|---|---|
-| 1521/tcp | Oracle | ET SCAN — inbound suspeito para porta de banco |
-| 5432/tcp | PostgreSQL | ET SCAN — inbound suspeito para porta de banco |
-| 1433/tcp | MSSQL | ET SCAN — inbound suspeito para porta de banco |
-| 3306/tcp | MySQL | ET SCAN — inbound suspeito para porta de banco |
-| 5800/tcp | VNC (HTTP) | ET SCAN — scan de VNC |
+| GID:SID | Mensagem | Classe | Porta(s) | Alertas |
+|---|---|---|---|---|
+| 1:2010937 | ET SCAN Suspicious inbound to mySQL port 3306 | Potentially Bad Traffic | 3306 | 2 |
+| 1:2010935 | ET SCAN Suspicious inbound to MSSQL port 1433 | Potentially Bad Traffic | 1433 | 2 |
+| 1:2002910 | ET SCAN Potential VNC Scan 5800-5820 | Attempted Information Leak | 5811, 5800 | 2 |
+| 1:2010939 | ET SCAN Suspicious inbound to PostgreSQL port 5432 | Potentially Bad Traffic | 5432 | 2 |
+| 1:2010936 | ET SCAN Suspicious inbound to Oracle SQL port 1521 | Potentially Bad Traffic | 1521 | 2 |
 
-> **A completar a partir do print:** SID e mensagem exata de cada assinatura, e
-> contagem de alertas. Print: [`evidencias/01-nmap-suricata-alerts.png`](evidencias/01-nmap-suricata-alerts.png).
+- **Janela:** de 16:43:56 a 16:46:14 (≈ 2 min 18 s) — o scan não é instantâneo porque
+  o nmap retransmite para portas `filtered` e ajusta o ritmo ao não receber respostas.
+- **Pares de alertas, ~1 s de intervalo, portas de origem 43307 e 43309:** é o nmap
+  reenviando o SYN para a mesma porta (sem resposta → retransmissão). Ou seja, cada
+  porta sensível gerou **2 alertas para um único "toque" lógico** — relevante para
+  contagem/deduplicação no SIEM.
+- **VNC:** a assinatura cobre a faixa 5800–5820 e disparou para 5811 e 5800 (1 alerta
+  cada), não em pares como as outras.
+
+Print: [`evidencias/01-nmap-suricata-alerts.png`](evidencias/01-nmap-suricata-alerts.png)
+
+![Alertas ET SCAN no Suricata (interface ATT)](evidencias/01-nmap-suricata-alerts.png)
 
 Interface **DMZ**: não houve tráfego para ela analisar — os pacotes foram descartados
 no ingresso da ATT e eram destinados ao próprio firewall.
@@ -53,9 +64,10 @@ no ingresso da ATT e eram destinados ao próprio firewall.
 ## 3. Análise (como analista de SOC)
 
 **O que um alerta desses diz:** um host da rede ATT tocou portas de bancos de dados e
-VNC num ativo da DMZ, em sequência e em poucos segundos. Isoladamente, um SYN para a
-3306 é pouco; **vários serviços sensíveis, mesma origem, mesma janela** é padrão de
-varredura (T1046).
+VNC num ativo da DMZ, em sequência, dentro de ~2 minutos. Isoladamente, um SYN para a
+3306 é pouco; **5 serviços sensíveis distintos, mesma origem, mesmo destino, mesma
+janela** é padrão de varredura (T1046). O que caracteriza o scan é a **diversidade de
+portas de destino**, não o número de alertas (que vem inflado pelas retransmissões).
 
 **Triagem:**
 - Origem `10.0.30.100` é a rede ATT — no modelo do lab, "externa"/não confiável.
@@ -65,10 +77,12 @@ varredura (T1046).
 
 ## 4. Lacunas de detecção (o que **não** foi detectado)
 
-1. **O scan em si.** Foram ~1000 SYNs para portas diferentes, mas só ~5 portas
-   "interessantes" geraram alerta. As assinaturas ET SCAN usadas são **por porta**
-   (serviços sensíveis), não um detector de varredura por volume. Um scan que evite
-   essas portas (ex.: `-p 1-1000` sem bancos/VNC) passaria sem alerta.
+1. **O scan em si.** Foram **1000 portas** sondadas (mais retransmissões), mas só
+   **6 portas** geraram alerta (3306, 1433, 5800, 5811, 5432, 1521). As assinaturas
+   ET SCAN que dispararam são **por porta** (serviços sensíveis), não um detector de
+   varredura por volume. Um scan que evite essas portas — por exemplo `-p 1-1000`,
+   que não inclui nenhuma delas — provavelmente passaria **sem nenhum alerta**
+   (a validar como variação deste cenário).
    → **Ação (Fase 3/4):** regra de correlação no Wazuh: *N alertas/conexões da mesma
    origem para M portas distintas em T segundos* → "Port scan detectado".
 2. **Configuração quase cegou o sensor.** Com o Home Net padrão, a ATT era tratada
