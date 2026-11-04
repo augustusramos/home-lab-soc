@@ -1,0 +1,5 @@
+# Scripts que rodam dentro das VMs Linux precisam de LF
+*.sh   text eol=lf
+Vagrantfile text eol=lf
+*.ps1  text eol=crlf
+*.png  binary

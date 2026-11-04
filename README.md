@@ -72,7 +72,8 @@ flowchart TB
 
 1. **Host:** desativar Hyper-V/VBS — ver [`docs/00-setup-host.md`](docs/00-setup-host.md)
 2. **pfSense:** [`docs/01-pfsense-manual.md`](docs/01-pfsense-manual.md)
-3. **VMs automatizadas:** `vagrant up` (Wazuh, Ubuntu+DVWA, Windows, Kali)
+3. **Wazuh:** `vagrant up wazuh` — ver [`docs/02-wazuh.md`](docs/02-wazuh.md)
+   (Ubuntu+DVWA, Windows e Kali entram no mesmo `Vagrantfile` na Fase 4)
 4. **Validação:** agentes aparecendo no dashboard do Wazuh
 5. **Cenários:** executar os ataques em [`docs/cenarios/`](docs/cenarios/)
 
