@@ -224,6 +224,9 @@ $vbox = "C:\Program Files\Oracle\VirtualBox\VBoxManage.exe"
 |---|---|
 | `2.7.2-limpo` | 2.7.2 recém-instalado, IPs pelo console, antes da GUI |
 | `ce-2.9.0` | 2.9.0-RELEASE, wizard concluído, hostname corrigido, **antes do Suricata** |
+| `suricata-ids` | Suricata IDS em DMZ e ATT, Home Net `lab_home`, teste nmap OK (estado atual) |
+
+Kali: `kali-original` — estado anterior ao lab (16 GB RAM, NIC NAT), antes de ir para a `lab-att`.
 
 > Não há snapshot intermediário da 2.8.1. Se o 2.9.0 der problema, a volta é para o
 > `2.7.2-limpo` (e repetir wizard + upgrade).
@@ -253,33 +256,101 @@ por **block** para isolamento total — é o estado final do lab.
 
 ---
 
-## 2.7 Instalar o Suricata (IDS)
+## 2.7 Suricata (IDS)
 
-1. **System → Package Manager → Available Packages** → procurar **suricata** → Install.
-2. **Services → Suricata → Interfaces → Add**, e habilite nas interfaces onde o
-   tráfego de ataque passa. Recomendado para o lab:
-   - **DMZ (em2)** — vê ataques contra o DVWA
-   - **ATT (em3)** — vê o que sai do Kali
-   - (opcional LAN, mas gera mais ruído)
-3. Em cada interface Suricata:
-   - **Enable** + marque **Block Offenders = OFF** por enquanto (modo **IDS**, só
-     detecta; ligar bloqueio depois que entender os alertas).
-   - **Pattern match**: deixe o padrão (Aho-Corasick).
-4. **Global Settings**: habilite as regras **ET Open (Emerging Threats Open)** e
-   **Snort GPLv2 community**. Marque "Install ET Open".
-5. **Updates → Update** para baixar os rulesets. Agende update diário.
-6. **Categories**: habilite categorias relevantes — `scan`, `web_specific_apps`,
-   `exploit`, `attack_response`, `policy`. (Começe amplo, refine depois.)
-7. Start o Suricata em cada interface. Veja alertas em **Services → Suricata → Alerts**.
+Estado final validado neste lab: **Suricata em modo IDS nas interfaces DMZ e ATT**,
+rulesets ET Open + Snort GPLv2 Community, alertas em EVE JSON. Snapshot: `suricata-ids`.
 
-> **Por que IDS e não IPS agora?** Em modo IDS (sem block) você vê **tudo** que seria
-> detectado sem quebrar os cenários. Depois de validar as detecções, ligar o
-> "Block Offenders" transforma em IPS — ótimo para um cenário extra de "defesa ativa".
+### 2.7.0 Pré-requisitos
 
-### Integração Suricata → Wazuh (adiantado para a Fase 3)
-O Suricata grava alertas em `/var/log/suricata/.../eve.json`. Na Fase 3/4, o agente
-Wazuh (ou o próprio pfSense via Syslog remoto) encaminha esse `eve.json` ao Wazuh,
-que já tem decoders nativos para Suricata. Deixo o passo detalhado na doc do Wazuh.
+1. **RAM do pfSense em 4 GB** (2 GB fica no limite com Suricata em 2 interfaces):
+   ```powershell
+   # VM desligada (Diagnostics → Halt System)
+   & "C:\Program Files\Oracle\VirtualBox\VBoxManage.exe" modifyvm pfSense --memory 4096
+   ```
+2. **Renomear as interfaces** para os alertas ficarem legíveis:
+   *Interfaces → OPT1* → Description `DMZ`; *Interfaces → OPT2* → Description `ATT`.
+3. **Desligar hardware offloading** — *System → Advanced → Networking*: marcar
+   **Disable hardware checksum offload**, **Disable hardware TCP segmentation offload
+   (TSO)** e **Disable hardware large receive offload (LRO)**, depois **reboot**.
+
+   > Por quê: com offloading, a NIC (virtual) remonta/calcula checksums depois que o
+   > Suricata já capturou o pacote. Ele vê checksums inválidos e pacotes "gigantes"
+   > e passa a descartar ou analisar errado o tráfego — perda silenciosa de detecção.
+
+### 2.7.1 Instalar e baixar regras
+
+1. *System → Package Manager → Available Packages* → `suricata` → **Install**.
+2. *Services → Suricata → Global Settings*:
+   - ✅ Install **ETOpen** Emerging Threats rules
+   - ✅ Install **Snort GPLv2** Community rules
+   - Update Interval: `1 DAY` · ✅ Hide Deprecated Rules Categories
+3. Aba *Updates* → **Update** → conferir data/MD5 dos dois rulesets.
+
+### 2.7.2 Home Net (o passo que mais faz diferença)
+
+Por padrão o Suricata do pfSense monta o `HOME_NET` com **todas as redes conectadas**
+— inclusive a **ATT**. Resultado: o Kali (`10.0.30.x`) conta como "casa", fica fora de
+`EXTERNAL_NET` (`= !HOME_NET`) e as regras no formato `$EXTERNAL_NET → $HOME_NET`
+(a maioria das ET SCAN/exploit) **não disparam**. Neste lab o primeiro scan não gerou
+nenhum alerta por isso.
+
+Correção:
+1. *Firewall → Aliases → Add*: alias **`LAB_HOME`** (Network) com `10.0.10.0/24`
+   (LAN) e `10.0.20.0/24` (DMZ). A ATT fica **de fora**, de propósito.
+2. *Services → Suricata → Pass Lists → Add*: lista **`lab_home`**, **desmarcar todas
+   as opções auto-generated** (Local Networks, WAN gateway, WAN DNS, VIPs, VPNs etc.)
+   e em *Assigned Aliases* usar `LAB_HOME`.
+3. Em cada interface Suricata (DMZ e ATT) → *Home Net* = **`lab_home`**.
+
+Assim `HOME_NET = LAN + DMZ` e `EXTERNAL_NET` inclui a ATT, que é o modelo de ameaça
+do lab (o atacante vem "de fora").
+
+### 2.7.3 Interfaces (aba *Interfaces → Add*, uma para DMZ e outra para ATT)
+
+| Opção | Valor | Porquê |
+|---|---|---|
+| Enable | ✅ | |
+| Send Alerts to System Log | ✅ | caminho alternativo de envio ao Wazuh (syslog) |
+| EVE JSON Log | ✅, output **FILE** | é o que o Wazuh vai ingerir (decoder nativo) |
+| **Block Offenders** | ❌ **desligado** | modo **IDS**: só detecta, não bloqueia |
+| Detect-Engine Profile | Medium | |
+| Pattern Matcher | Auto | |
+| Home Net | `lab_home` | ver 2.7.2 |
+
+### 2.7.4 Categorias (cada interface → *Categories*)
+
+ET Open: `emerging-attack_response`, `emerging-exploit`, `emerging-scan`,
+`emerging-shellcode`, `emerging-sql`, `emerging-web_server`,
+`emerging-web_specific_apps`. GPLv2: todas.
+
+> `emerging-policy` **não existe** no ruleset ET Open desta versão (pacote do
+> pfSense 2.9.0) — não é erro de configuração.
+
+Depois: aba *Interfaces* → ▶ em cada uma; o status deve ficar verde.
+
+### 2.7.5 Validação
+
+Da Kali (`lab-att`, DHCP `10.0.30.100`):
+```bash
+sudo nmap -sS -Pn 10.0.20.1
+```
+Esperado: em *Services → Suricata → Alerts* (interface **ATT**), alertas **ET SCAN**
+para portas de serviços sensíveis. Detalhes e análise no
+[cenário 01](cenarios/01-nmap-recon.md).
+
+> O Suricata no pfSense captura **antes** do filtro `pf`. Por isso a ATT gera alertas
+> mesmo com o tráfego sendo bloqueado pelas regras (ainda não há regras de pass na ATT
+> — seção 2.6).
+
+> **Por que IDS e não IPS agora?** Em modo IDS você vê **tudo** que seria detectado
+> sem quebrar os cenários. Depois de validar as detecções, ligar o "Block Offenders"
+> vira IPS — bom para um cenário extra de "defesa ativa".
+
+### Integração Suricata → Wazuh (Fase 3)
+O Suricata grava os alertas em `/var/log/suricata/<interface>/eve.json`. Na Fase 3, o
+Wazuh recebe esse conteúdo (syslog remoto do pfSense ou agente), usando os decoders
+nativos de Suricata. Passo detalhado na doc do Wazuh.
 
 ---
 
@@ -294,8 +365,10 @@ que já tem decoders nativos para Suricata. Deixo o passo detalhado na doc do Wa
 - [x] Hostname `pfsense.lab.local`; Block RFC1918/bogon desmarcados na WAN
 - [x] Atualizado para a última estável (2.7.2 → 2.8.1 → **2.9.0-RELEASE**) + snapshot `ce-2.9.0`
 - [ ] Regras de firewall aplicadas
-- [ ] Suricata instalado, rulesets ET Open baixados, rodando em DMZ e ATT
-- [ ] Teste: de um host na ATT, `ping 10.0.20.10` (DVWA) depois de subir o Ubuntu —
-      e o scan aparece em Services → Suricata → Alerts
+- [x] RAM 4 GB, interfaces renomeadas (OPT1→DMZ, OPT2→ATT), hardware offloading desligado
+- [x] Suricata (IDS) em DMZ e ATT: ETOpen + GPLv2, EVE JSON, Block Offenders desligado
+- [x] Home Net = `lab_home` (LAN + DMZ), ATT fora do HOME_NET
+- [x] Teste: `nmap -sS -Pn 10.0.20.1` da Kali gera alertas ET SCAN na ATT ([cenário 01](cenarios/01-nmap-recon.md)) + snapshot `suricata-ids`
+- [ ] Teste contra o DVWA (`10.0.20.10`) depois de subir o Ubuntu e aplicar as regras da 2.6
 
 Próximo: **Fase 3 — Wazuh** (Vagrant + provisionamento all-in-one).
