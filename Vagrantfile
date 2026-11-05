@@ -29,6 +29,9 @@ Vagrant.configure("2") do |config|
   config.vm.define "wazuh" do |w|
     w.vm.box      = "bento/ubuntu-24.04"
     w.vm.hostname = "wazuh"
+    # O indexer leva mais que os 60 s padrão para parar; sem isso o
+    # `vagrant halt` força o desligamento (equivale a tirar da tomada).
+    w.vm.graceful_halt_timeout = 300
 
     # NIC1 = NAT do Vagrant (ssh + download dos pacotes na instalação)
     # NIC2 = lab-lan, IP fixo
@@ -52,6 +55,8 @@ Vagrant.configure("2") do |config|
         "LAB_IFACE_IP"    => "10.0.10.10",
         "LAB_GW"          => LAB[:lan][:gw],
         "LAB_ROUTES"      => "10.0.20.0/24 10.0.30.0/24",
+        # pfSense (IP na LAN) envia syslog: Suricata EVE JSON + firewall
+        "SYSLOG_ALLOWED"  => LAB[:lan][:gw],
       }
   end
 end

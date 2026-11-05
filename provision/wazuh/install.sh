@@ -74,7 +74,53 @@ fi
 grep -E '^-Xm[sx]' "$JVM"
 
 # ---------------------------------------------------------------
-# 4. Status
+# 3b. Timeout de start do wazuh-manager. Num boot a frio o indexer e o
+#     dashboard disputam CPU com o `wazuh-control start` (que sobe os
+#     daemons um a um); o systemd estourou o timeout e deixou o manager
+#     pela metade. Folga de 5 min.
+# ---------------------------------------------------------------
+DROPIN=/etc/systemd/system/wazuh-manager.service.d/10-home-lab-timeout.conf
+if [ ! -f "$DROPIN" ]; then
+  mkdir -p "$(dirname "$DROPIN")"
+  printf '[Service]\nTimeoutStartSec=300\n' > "$DROPIN"
+  systemctl daemon-reload
+  log "wazuh-manager: TimeoutStartSec=300"
+fi
+
+# ---------------------------------------------------------------
+# 4. Receber syslog do pfSense (alertas do Suricata em EVE JSON +
+#    logs do firewall). UDP/514 só no IP do lab e só do pfSense.
+#    Bloco <ossec_config> extra, marcado, para ser idempotente.
+# ---------------------------------------------------------------
+: "${SYSLOG_ALLOWED:?}"
+OSSEC=/var/ossec/etc/ossec.conf
+MARK="home-lab-soc: syslog do pfSense"
+if ! grep -qF "$MARK" "$OSSEC"; then
+  BAK="$OSSEC.bak-$(date +%Y%m%d%H%M%S)"
+  cp -a "$OSSEC" "$BAK"
+  cat >> "$OSSEC" <<XML
+
+<ossec_config>
+  <!-- $MARK -->
+  <remote>
+    <connection>syslog</connection>
+    <port>514</port>
+    <protocol>udp</protocol>
+    <allowed-ips>${SYSLOG_ALLOWED}</allowed-ips>
+    <local_ip>${LAB_IFACE_IP}</local_ip>
+  </remote>
+</ossec_config>
+XML
+  if ! /var/ossec/bin/wazuh-analysisd -t >/dev/null 2>&1; then
+    log "ERRO: ossec.conf inválido após adicionar o syslog; restaurando $BAK"
+    cp -a "$BAK" "$OSSEC"; exit 1
+  fi
+  log "syslog remoto habilitado: udp/514 em ${LAB_IFACE_IP}, origem ${SYSLOG_ALLOWED}"
+  systemctl restart wazuh-manager
+fi
+
+# ---------------------------------------------------------------
+# 5. Status
 # ---------------------------------------------------------------
 for s in wazuh-indexer wazuh-manager wazuh-dashboard; do
   printf '%-16s %s\n' "$s" "$(systemctl is-active "$s" || true)"
@@ -83,6 +129,6 @@ done
 cat <<'EOF'
 
 [wazuh-provision] Pronto. Dashboard: https://127.0.0.1:8443  (usuário: admin)
-Senha do admin (NÃO fica no repo — copie para o seu .env):
+Senha INICIAL do admin (NÃO fica no repo — copie para o .env e troque-a):
   vagrant ssh wazuh -c "sudo tar -O -xf /root/wazuh-install-files.tar wazuh-install-files/wazuh-passwords.txt" | grep -A1 "'admin'"
 EOF

@@ -102,6 +102,85 @@ Get-Content script.sh -Raw | & C:\Windows\System32\OpenSSH\ssh.exe -F wazuh.ssh_
 ```
 (Salve o script **sem BOM**, ou a primeira linha falha com `command not found`.)
 
+## 3.4 Snapshots da VM do Wazuh — **com a VM desligada, nunca `--live`**
+
+```powershell
+vagrant halt wazuh                     # graceful_halt_timeout = 300 no Vagrantfile
+& $vbox snapshot wazuh take "<nome>" --description "..."
+& $vbox snapshot wazuh list            # sempre conferir
+vagrant up wazuh --no-provision
+```
+
+| Snapshot | Estado |
+|---|---|
+| `wazuh-4.14.9-limpo` | 4.14.9 all-in-one, senha do admin trocada, 0 agentes, **antes da integração Suricata**. Tirado desligado (2026-11-05 17:13). |
+
+**Regra:** VMs com muita escrita em memória (SIEM, bancos, indexers) → snapshot
+**offline**. `--live` só para VMs leves/ociosas (no pfSense funcionou sem problema).
+
+### Incidente: snapshot `--live` travado (2026-11-05)
+
+Relato completo, no formato de um post-mortem.
+
+**Linha do tempo (horário local)**
+
+| Hora | Evento |
+|---|---|
+| 09:28 | `snapshot wazuh take ... --live` iniciado com a VM rodando. VBox.log: `RUNNING → RUNNING_LS`. |
+| 09:28–10:05 | Progresso parado em "90%". O `.sav` cresce ~3 MB/s e passa de **9 GB numa VM de 6 GB**. |
+| 10:05 | `controlvm wazuh pause` → `SUSPENDED_EXT_LS` / `OnlineSnapshotting`. A partir daqui: `.sav` parado em 9,23 GB, zero I/O, **uma thread a 100%**, nenhuma linha nova no VBox.log. |
+| 10:29 | Backup de `wazuh.vbox` e `wazuh.vbox-prev`. A GUI do VirtualBox não oferece cancelamento (snapshot iniciado pelo VBoxManage). |
+| 10:31 | `controlvm wazuh poweroff` **também trava** — nem chega ao VBox.log. `showvminfo wazuh` passa a travar (VBoxSVC bloqueado esperando a VM). |
+| 17:01 | PID da VM reconfirmado: `VBox.log` da pasta da wazuh (`Process ID: 11248` + UUID da VM), `VBoxSVC.log` (`Launched VM: pid 9900 ... name: wazuh`, cadeia 9900→29080→11248) e hora de início. A linha de comando não é legível sem admin (hardening do VirtualBox). |
+| 17:02 | `Stop-Process -Id 11248 -Force`. Os 3 `VBoxManage` pendurados retornam com erro; VM marcada **`aborted`**; snapshot desfeito e o `.sav` de 9,2 GB apagado pelo próprio VirtualBox. |
+| 17:03 | Resíduo: o diferencial vazio `{ece24def…}.vmdk` (8 MB) ficou registrado como filho do disco base e "in use by wazuh" na memória do VBoxSVC — mas **não anexado** no `.vbox`. `closemedium` recusado (`VBOX_E_OBJECT_IN_USE`). |
+| 17:04 | `vagrant up --no-provision`: VM sobe no disco base. Indexer **green**, dashboard 200, filebeat OK — mas **`wazuh-manager` falhou por timeout** do systemd. |
+| 17:11 | `systemctl restart wazuh-manager` → todos os daemons ok. |
+| 17:12 | `vagrant halt` → **forçou o desligamento** (Vagrant espera só 60 s). Snapshot offline tirado; boot seguinte 100% ok (manager sem timeout, cluster green, dashboard 200). |
+
+**Causa raiz**
+1. Snapshot *live* copia a RAM em passadas enquanto a VM roda, recopiando páginas
+   alteradas; só pausa a VM no fim. O Wazuh (indexer Java + manager + dashboard)
+   altera memória mais rápido que a cópia (~3 MB/s) → **não converge**.
+2. Pausar a VM levou o VirtualBox à etapa final, mas ele entrou num estado travado
+   (thread em loop, sem I/O). Não foi possível determinar o motivo de fora;
+   tratado como bug/deadlock do VirtualBox 7.2.20 nesse caminho.
+
+**Problemas secundários revelados**
+- **Timeout de start do `wazuh-manager`:** num boot a frio após desligamento abrupto,
+  `wazuh-control start` (que sobe os daemons um a um e limpa PIDs velhos) disputou CPU
+  com o indexer e o dashboard (load 4,6) e o systemd matou o start no meio, deixando o
+  manager **pela metade** (`logcollector`, `modulesd`, `monitord` fora). Corrigido no
+  provisionamento: drop-in `TimeoutStartSec=300`.
+- **`vagrant halt` forçando o desligamento:** o indexer leva mais de 60 s para parar.
+  Corrigido no Vagrantfile: `graceful_halt_timeout = 300`.
+
+> As duas correções estão no repositório e entram na VM no próximo
+> `vagrant provision wazuh` / `vagrant halt`.
+
+**O que funcionou bem**
+- Diagnosticar **sem interromper**: VBox.log, tamanho real do `.sav` (o Explorer mostra
+  o tamanho desatualizado de arquivos abertos), CPU/I/O do processo da VM.
+- Backup do `.vbox` antes de qualquer ação destrutiva; ações em ordem crescente de
+  invasividade (pausa → poweroff → kill), cada uma com verificação antes.
+- Confirmar o **PID certo** antes do kill por fontes independentes.
+- O Wazuh aguentou o desligamento abrupto: nenhum erro de filesystem nem de banco.
+
+**Pendência**
+- Diferencial órfão `{ece24def…}` (8 MB, vazio): remover com
+  `VBoxManage closemedium disk {ece24def-acb7-4f7b-8852-b0cc1d34a036} --delete`
+  quando o VBoxSVC reiniciar (todas as VMs e a GUI fechadas).
+
+### Como diagnosticar um snapshot que não termina
+```powershell
+& $vbox showvminfo wazuh --machinereadable | Select-String '^VMState='   # livesnapshotting?
+Get-Content "$env:USERPROFILE\VirtualBox VMs\wazuh\Logs\VBox.log" -Tail 20   # RUNNING_LS?
+# tamanho REAL do .sav (Get-ChildItem/Explorer ficam desatualizados com o arquivo aberto):
+$fs = [IO.File]::Open($sav, 'Open', 'Read', 'ReadWrite,Delete'); $fs.Length; $fs.Close()
+# qual processo é a VM: VBox.log ("Process ID:") e VBoxSVC.log ("Launched VM: ... name:")
+```
+Se o `.sav` passar do tamanho da RAM da VM, a cópia não está convergindo.
+
 ---
 
 ## ✅ Checklist da Fase 3
@@ -111,8 +190,9 @@ Get-Content script.sh -Raw | & C:\Windows\System32\OpenSSH\ssh.exe -F wazuh.ssh_
 - [x] Heap do indexer em 2 GB, cluster `green`
 - [x] Rotas DMZ/ATT via pfSense
 - [x] Dashboard acessível em `https://127.0.0.1:8443`
-- [ ] Senha do admin copiada para o `.env` (e, opcionalmente, trocada)
-- [ ] Snapshot da VM `wazuh` após a instalação
+- [x] Senha do admin trocada (pelo usuário); `filebeat test output` OK
+- [x] Snapshot `wazuh-4.14.9-limpo` (VM desligada) — ver incidente na 3.4
+- [ ] Aplicar `TimeoutStartSec=300` + syslog do pfSense (`vagrant provision wazuh`)
 - [ ] Suricata (pfSense) → Wazuh: alertas do `eve.json` chegando ao dashboard
 - [ ] Agentes (Windows, Ubuntu+DVWA) — Fase 4
 
