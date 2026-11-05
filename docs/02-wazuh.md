@@ -51,8 +51,12 @@ O provisionamento ([`install.sh`](../provision/wazuh/install.sh)) é idempotente
    (netplan `60-lab-routes.yaml`). A rota padrão fica na NAT do Vagrant **só para
    baixar pacotes**; sem essas rotas, as respostas do Wazuh para DMZ/ATT sairiam pela
    NAT e não cruzariam o firewall/IDS.
-2. **Instalação all-in-one** — `wazuh-install.sh -a` da versão fixada (`4.14`).
-3. **Heap do indexer** — ajusta `/etc/wazuh-indexer/jvm.options` e reinicia o
+2. **Disco inteiro** — a box bento cria o LV raiz com só metade do VG (31 de 62 GB) e o
+   feed de vulnerabilidades ocupa ~15 GB em `/var/ossec`. O provisionamento roda
+   `lvextend -r -l +100%FREE` na raiz (online, ext4) se houver espaço livre no VG.
+   Neste lab: **31 GB (79%) → 61 GB (39%)**, snapshot `pre-lvextend` antes.
+3. **Instalação all-in-one** — `wazuh-install.sh -a` da versão fixada (`4.14`).
+4. **Heap do indexer** — ajusta `/etc/wazuh-indexer/jvm.options` e reinicia o
    indexer. Upgrades do Wazuh podem sobrescrever esse arquivo; rodar
    `vagrant provision wazuh` reaplica.
 
@@ -114,6 +118,7 @@ vagrant up wazuh --no-provision
 | Snapshot | Estado |
 |---|---|
 | `wazuh-4.14.9-limpo` | 4.14.9 all-in-one, senha do admin trocada, 0 agentes, **antes da integração Suricata**. Tirado desligado (2026-11-05 17:13). |
+| `pre-lvextend` | + syslog do pfSense (UDP/TCP 514) e `eve.json` chegando; disco ainda 31 GB. Desligado (2026-11-05 19:53). |
 
 **Regra:** VMs com muita escrita em memória (SIEM, bancos, indexers) → snapshot
 **offline**. `--live` só para VMs leves/ociosas (no pfSense funcionou sem problema).
@@ -165,6 +170,18 @@ Relato completo, no formato de um post-mortem.
   invasividade (pausa → poweroff → kill), cada uma com verificação antes.
 - Confirmar o **PID certo** antes do kill por fontes independentes.
 - O Wazuh aguentou o desligamento abrupto: nenhum erro de filesystem nem de banco.
+
+**Achado posterior: a VM não desliga sozinha (power-off ACPI)**
+Mesmo com `graceful_halt_timeout = 300`, o `vagrant halt` continuou forçando. O journal
+do boot anterior e o `VBox.log` mostram que **o shutdown do Ubuntu termina em ~10 s**
+(serviços parados, sistemas de arquivos desmontados, `VBoxService ... Ended.`), mas o
+convidado **nunca pede o power-off ao VirtualBox**: nenhum evento ACPI no log, 3 das 4
+vCPUs a 100% e o timer atrasando até o Vagrant forçar. ACPI está ligado; diferenças em
+relação ao pfSense (que desliga normal): 4 vCPUs, chipset ich9, paravirtualização KVM.
+Causa ainda não confirmada (precisa do console do kernel no final do shutdown).
+**Impacto:** baixo — quando o Vagrant força, os sistemas de arquivos já foram
+desmontados; o boot seguinte não mostra erro de filesystem e o indexer volta `green`.
+Só custa tempo (espera o timeout). Investigação pendente.
 
 **Pendência**
 - Diferencial órfão `{ece24def…}` (8 MB, vazio): remover com

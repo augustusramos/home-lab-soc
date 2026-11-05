@@ -46,6 +46,19 @@ fi
 ip route | grep -E "via $LAB_GW" || true
 
 # ---------------------------------------------------------------
+# 1b. Usar o disco inteiro. A box bento cria o LV raiz com ~metade do
+#     VG (31 de 62 GB); o feed de vulnerabilidades sozinho ocupa ~15 GB
+#     em /var/ossec e o indexer cresce com os agentes. Online (ext4).
+# ---------------------------------------------------------------
+ROOT_DEV=$(findmnt -no SOURCE /)
+VG_FREE=$(vgs --noheadings --units m --nosuffix -o vg_free 2>/dev/null | tr -d ' ' | cut -d. -f1)
+if [ "${VG_FREE:-0}" -gt 1024 ]; then
+  log "expandindo $ROOT_DEV (+${VG_FREE} MB livres no VG)"
+  lvextend -r -l +100%FREE "$ROOT_DEV"
+fi
+df -h / | tail -1
+
+# ---------------------------------------------------------------
 # 2. Instalação all-in-one (só se ainda não instalado)
 # ---------------------------------------------------------------
 if [ -x /var/ossec/bin/wazuh-control ]; then
