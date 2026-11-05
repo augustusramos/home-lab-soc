@@ -224,7 +224,9 @@ $vbox = "C:\Program Files\Oracle\VirtualBox\VBoxManage.exe"
 |---|---|
 | `2.7.2-limpo` | 2.7.2 recém-instalado, IPs pelo console, antes da GUI |
 | `ce-2.9.0` | 2.9.0-RELEASE, wizard concluído, hostname corrigido, **antes do Suricata** |
-| `suricata-ids` | Suricata IDS em DMZ e ATT, Home Net `lab_home`, teste nmap OK (estado atual) |
+| `suricata-ids` | Suricata IDS em DMZ e ATT, Home Net `lab_home`, teste nmap OK |
+| `pre-syslog-ng` | igual ao anterior + RAM 4 GB; **VM desligada** — antes do pacote syslog-ng |
+| `syslog-ng-ok` | syslog-ng enviando o `eve.json` ao Wazuh (TCP/514), validado; **VM desligada** (estado atual) |
 
 Kali: `kali-original` — estado anterior ao lab (16 GB RAM, NIC NAT), antes de ir para a `lab-att`.
 
@@ -259,7 +261,8 @@ por **block** para isolamento total — é o estado final do lab.
 ## 2.7 Suricata (IDS)
 
 Estado final validado neste lab: **Suricata em modo IDS nas interfaces DMZ e ATT**,
-rulesets ET Open + Snort GPLv2 Community, alertas em EVE JSON. Snapshot: `suricata-ids`.
+rulesets ET Open + Snort GPLv2 Community, alertas em EVE JSON enviados ao Wazuh
+pelo pacote syslog-ng (2.7.6). Snapshots: `suricata-ids`, `syslog-ng-ok`.
 
 ### 2.7.0 Pré-requisitos
 
@@ -347,10 +350,84 @@ para portas de serviços sensíveis. Detalhes e análise no
 > sem quebrar os cenários. Depois de validar as detecções, ligar o "Block Offenders"
 > vira IPS — bom para um cenário extra de "defesa ativa".
 
-### Integração Suricata → Wazuh (Fase 3)
-O Suricata grava os alertas em `/var/log/suricata/<interface>/eve.json`. Na Fase 3, o
-Wazuh recebe esse conteúdo (syslog remoto do pfSense ou agente), usando os decoders
-nativos de Suricata. Passo detalhado na doc do Wazuh.
+### 2.7.6 Envio do `eve.json` ao Wazuh (pacote syslog-ng)
+
+O Suricata continua gravando o EVE em **arquivo**; o pacote oficial **syslog-ng** lê o
+arquivo e envia cada linha ao Wazuh por **TCP/514**, **sem cabeçalho syslog**.
+
+> **Por que não o syslog nativo do pfSense** (EVE Output Type = SYSLOG ou Remote
+> Logging)?
+> 1. O syslogd do FreeBSD **corta mensagens encaminhadas por UDP/IPv4 em 480 bytes**
+>    (tamanho recomendado pela RFC 5426) — o próprio pacote do Suricata avisa. Um alerta
+>    EVE tem fácil 700 bytes a mais de 1 KB → JSON cortado.
+> 2. A mensagem chega com cabeçalho syslog (`Nov 4 ... pfsense suricata[pid]: {...}`),
+>    e o decoder JSON nativo do Wazuh só reconhece linhas que **começam com `{`**.
+>
+> Testado no `wazuh-logtest` com um alerta real: só **JSON puro e inteiro** dispara a
+> regra 86601; truncado em 480 bytes ou com cabeçalho cai na genérica 1002
+> ([detalhes na doc do Wazuh](02-wazuh.md#35-integração-suricata--wazuh)).
+>
+> **Por que não o agente Wazuh no pfSense?** Não existe no repositório do pfSense;
+> exige habilitar o repositório do FreeBSD no firewall, o que pode quebrar o `pkg` e
+> tende a quebrar nos upgrades (fizemos três). Risco inaceitável no ativo mais crítico.
+
+**Pré-requisito no Wazuh:** escuta TCP/514 só do pfSense — já no provisionamento
+(`vagrant provision wazuh`).
+
+**Antes:** snapshot com a VM desligada (`pre-syslog-ng`).
+
+1. *Diagnostics → Command Prompt*: `ls -la /var/log/suricata/*/eve.json` — um por
+   interface (DMZ, ATT).
+2. *System → Package Manager → Available Packages* → **syslog-ng** → Install.
+3. *Services → Syslog-ng → General*: ✅ Enable · **Interface Selection: Loopback** (é só
+   onde o syslog-ng *recebe*; não precisamos receber nada) · resto padrão → Save.
+4. *Advanced* → **Add**, três objetos (cole com as chaves e o `;` final):
+
+   | Name | Type | Object Parameters |
+   |---|---|---|
+   | `suricata_eve` | Source | ver abaixo |
+   | `wazuh_tcp` | Destination | ver abaixo |
+   | `eve_to_wazuh` | Log | `{ source(suricata_eve); destination(wazuh_tcp); };` |
+
+   ```
+   # suricata_eve (Source) — lê os eve.json das duas interfaces, linha inteira
+   {
+     wildcard-file(
+       base-dir("/var/log/suricata")
+       filename-pattern("eve.json")
+       recursive(yes)
+       follow-freq(1)
+       flags(no-parse)
+     );
+   };
+   ```
+   ```
+   # wazuh_tcp (Destination) — TCP, só o JSON (sem cabeçalho syslog)
+   {
+     network(
+       "10.0.10.10"
+       transport("tcp")
+       port(514)
+       template("$MSG\n")
+       template-escape(no)
+     );
+   };
+   ```
+5. *General* → **Save** (gera a config e reinicia); *Status → Services*: syslog-ng
+   **Running**.
+6. Conferir (*Diagnostics → Command Prompt*):
+   ```sh
+   grep -A10 suricata_eve /usr/local/etc/syslog-ng.conf
+   sockstat -4 -c | grep 10.0.10.10        # syslog-ng -> 10.0.10.10:514 ESTABLISHED
+   ```
+
+**Resultado neste lab:** na primeira leitura o syslog-ng enviou o `eve.json` desde o
+início, e os **10 alertas do cenário 01** apareceram no Wazuh como regra **86601**
+(`rule.groups: suricata`), `location: 10.0.10.1`. Após reboot do pfSense a conexão TCP
+volta sozinha. Snapshot: `syslog-ng-ok`.
+
+> Firewall: tráfego originado pelo próprio pfSense é liberado por padrão — nenhuma
+> regra extra para chegar ao Wazuh na LAN.
 
 ---
 
@@ -369,6 +446,7 @@ nativos de Suricata. Passo detalhado na doc do Wazuh.
 - [x] Suricata (IDS) em DMZ e ATT: ETOpen + GPLv2, EVE JSON, Block Offenders desligado
 - [x] Home Net = `lab_home` (LAN + DMZ), ATT fora do HOME_NET
 - [x] Teste: `nmap -sS -Pn 10.0.20.1` da Kali gera alertas ET SCAN na ATT ([cenário 01](cenarios/01-nmap-recon.md)) + snapshot `suricata-ids`
+- [x] `eve.json` → Wazuh via pacote syslog-ng (TCP/514, JSON puro): alertas do cenário 01 no Wazuh (regra 86601) + snapshot `syslog-ng-ok`
 - [ ] Teste contra o DVWA (`10.0.20.10`) depois de subir o Ubuntu e aplicar as regras da 2.6
 
 Próximo: **Fase 3 — Wazuh** (Vagrant + provisionamento all-in-one).

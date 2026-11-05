@@ -183,6 +183,69 @@ Se o `.sav` passar do tamanho da RAM da VM, a cópia não está convergindo.
 
 ---
 
+## 3.5 Integração Suricata → Wazuh
+
+```
+Suricata (pfSense) → eve.json (arquivo) → pacote syslog-ng → TCP/514 → wazuh-remoted
+                                                    (1 linha JSON por mensagem, sem cabeçalho)
+→ decoder json (nativo) → regras 866xx (86601 = alerta do Suricata) → indexer → dashboard
+```
+
+Configuração do pfSense: [Fase 2, seção 2.7.6](01-pfsense-manual.md).
+Lado do Wazuh: passo 4 do [`install.sh`](../provision/wazuh/install.sh), aplicado com
+`vagrant provision wazuh` — um bloco `<remote>` syslog por protocolo, só em
+`10.0.10.10` e só da origem `10.0.10.1` (pfSense):
+
+| Porta | Uso |
+|---|---|
+| **TCP/514** | `eve.json` do Suricata via syslog-ng (mensagens grandes, sem corte) |
+| UDP/514 | syslog nativo do pfSense (logs do firewall, mensagens curtas) — reservado |
+
+Depois do restart, o provisionamento confere que as duas portas abriram; se não,
+restaura o backup do `ossec.conf`.
+
+### Por que não o syslog nativo do pfSense — teste no `wazuh-logtest`
+
+Alerta EVE real do cenário 01 (SID 2010937, 718 bytes), em quatro formatos:
+
+| Formato recebido | Decoder | Regra |
+|---|---|---|
+| **JSON puro, inteiro** | `json` (nativo) | **86601** "Suricata: Alert - ET SCAN Suspicious inbound to mySQL port 3306" (nível 3) ✅ |
+| JSON puro cortado em 480 bytes | `json`, sem campos (JSON inválido) | 1002 "Unknown problem…" ❌ |
+| Com cabeçalho syslog, inteiro | nenhum | 1002 ❌ |
+| Com cabeçalho syslog, cortado em 480 bytes | nenhum | 1002 ❌ |
+
+- O syslogd do FreeBSD **corta em 480 bytes** as mensagens encaminhadas por UDP/IPv4
+  (RFC 5426) — relatado com tcpdump no fórum da Netgate; não reproduzido aqui.
+- Mesmo inteira, a mensagem do syslog nativo vem com cabeçalho, que o decoder JSON
+  nativo não aceita.
+- Daí o desenho: arquivo → syslog-ng → TCP → `template("$MSG\n")`.
+
+Alternativa descartada: agente Wazuh no pfSense (exige o repositório do FreeBSD no
+firewall; sem suporte; relatos de quebra do `pkg` e nos upgrades).
+
+Como repetir o teste (na VM do Wazuh):
+```bash
+echo '<linha JSON do eve.json>' | sudo /var/ossec/bin/wazuh-logtest
+```
+
+### Validação (resultado real)
+
+| Verificação | Resultado |
+|---|---|
+| Escuta | `udp` e `tcp` `10.0.10.10:514` → `wazuh-remoted` ✅ |
+| Conexão do pfSense | `10.0.10.1 → 10.0.10.10:514` **ESTABLISHED**; volta sozinha após reboot do pfSense ✅ |
+| Alertas no Wazuh | **10× regra 86601**, `location: 10.0.10.1` — os 10 alertas do [cenário 01](cenarios/01-nmap-recon.md) (5 SIDs, eventos de 2026-11-04 16:43:56 a 16:46:14) ✅ |
+| Erros do `wazuh-remoted` | nenhum ✅ |
+
+Filtro no dashboard (*Threat Hunting*): `rule.groups: suricata` ou `rule.id: 86601`.
+
+> O syslog-ng lê o `eve.json` **desde o início** na primeira vez — por isso os alertas de
+> 04/11 chegaram sem repetir o ataque. Eventos que não são alerta (dns, http, tls…) caem
+> na regra 86600 (nível 0): não viram alerta no dashboard.
+
+---
+
 ## ✅ Checklist da Fase 3
 
 - [x] Vagrant 2.4.9 instalado
@@ -192,8 +255,8 @@ Se o `.sav` passar do tamanho da RAM da VM, a cópia não está convergindo.
 - [x] Dashboard acessível em `https://127.0.0.1:8443`
 - [x] Senha do admin trocada (pelo usuário); `filebeat test output` OK
 - [x] Snapshot `wazuh-4.14.9-limpo` (VM desligada) — ver incidente na 3.4
-- [ ] Aplicar `TimeoutStartSec=300` + syslog do pfSense (`vagrant provision wazuh`)
-- [ ] Suricata (pfSense) → Wazuh: alertas do `eve.json` chegando ao dashboard
+- [x] `TimeoutStartSec=300` + syslog do pfSense (UDP e TCP/514) aplicados (`vagrant provision wazuh`)
+- [x] Suricata (pfSense) → Wazuh: alertas do `eve.json` no dashboard (regra 86601) — seção 3.5
 - [ ] Agentes (Windows, Ubuntu+DVWA) — Fase 4
 
 Próximo: **integração Suricata → Wazuh**, depois **Fase 4** (alvos + regras de firewall

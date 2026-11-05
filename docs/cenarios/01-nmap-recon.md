@@ -8,6 +8,7 @@
 | **Alvo** | `10.0.20.1` — interface DMZ do próprio pfSense |
 | **Sensor** | Suricata (pacote do pfSense CE 2.9.0), modo **IDS**, interface **ATT** |
 | **Rulesets** | ET Open + Snort GPLv2 Community |
+| **SIEM** | Wazuh 4.14.9 — alertas recebidos via syslog-ng (TCP/514), regra **86601** |
 | **Resultado** | ✅ Detectado (parcialmente — ver *Lacunas*) |
 
 > Primeiro teste ponta a ponta do sensor de rede. Os alvos reais (DVWA, Windows) ainda
@@ -61,6 +62,31 @@ Print: [`evidencias/01-nmap-suricata-alerts.png`](evidencias/01-nmap-suricata-al
 Interface **DMZ**: não houve tráfego para ela analisar — os pacotes foram descartados
 no ingresso da ATT e eram destinados ao próprio firewall.
 
+### 2.1 Evidência no Wazuh (SIEM)
+
+Depois da integração Suricata → Wazuh ([Fase 3, seção 3.5](../02-wazuh.md#35-integração-suricata--wazuh)),
+o syslog-ng do pfSense reenviou o `eve.json` desde o início e os **mesmos 10 alertas**
+chegaram ao Wazuh — sem repetir o ataque:
+
+| Contagem | GID:SID | Porta | Regra Wazuh |
+|---|---|---|---|
+| 2 | 1:2010937 | 3306 | 86601 |
+| 2 | 1:2010935 | 1433 | 86601 |
+| 2 | 1:2010939 | 5432 | 86601 |
+| 2 | 1:2010936 | 1521 | 86601 |
+| 1 + 1 | 1:2002910 | 5800, 5811 | 86601 |
+
+- **10 alertas**, regra **86601** "Suricata: Alert - <assinatura>", **nível 3**,
+  `rule.groups: suricata`, `location: 10.0.10.1` (pfSense).
+- Timestamps do evento (`data.timestamp`) preservados: **2026-11-04 16:43:56 → 16:46:14**
+  (-03:00) — iguais aos do pfSense.
+- Conferido no dashboard (*Threat Hunting*, `rule.groups: suricata`) e direto no
+  `alerts.json` do manager.
+
+**Leitura de analista:** no SIEM cada alerta é **nível 3** — isolados, nenhum chama
+atenção numa fila de triagem. O valor está na **correlação** (mesma origem, vários
+serviços, mesma janela), que ainda não existe — ver *Lacunas*.
+
 ## 3. Análise (como analista de SOC)
 
 **O que um alerta desses diz:** um host da rede ATT tocou portas de bancos de dados e
@@ -105,11 +131,15 @@ portas de destino**, não o número de alertas (que vem inflado pelas retransmis
 - Repetir contra o **DVWA (`10.0.20.10`)** depois de subir o Ubuntu e aplicar as
   regras da seção 2.6 (tráfego passando de fato pela DMZ → alertas nas duas interfaces).
 - Variações: `-sT`, `-sV`, `-T1` (lento), `-p-` — quais o Suricata pega?
-- Enviar o `eve.json` ao Wazuh (Fase 3) e escrever a regra de correlação de port scan
-  em `detections/wazuh/` + equivalente Sigma em `detections/sigma/`.
+- ~~Enviar o `eve.json` ao Wazuh~~ — feito (seção 2.1).
+- Escrever a regra de correlação de port scan em `detections/wazuh/` (vários alertas
+  86601 da mesma origem em pouco tempo → nível alto) + equivalente Sigma em
+  `detections/sigma/`.
 
 ## Reproduzir
 
 1. Snapshot `suricata-ids` do pfSense (estado deste teste).
 2. Kali na `lab-att` (DHCP) → `sudo nmap -sS -Pn 10.0.20.1`.
 3. *Services → Suricata → Alerts* → interface ATT.
+4. Wazuh (`https://127.0.0.1:8443`) → *Threat Hunting* → `rule.groups: suricata`
+   (pfSense no snapshot `syslog-ng-ok`).
