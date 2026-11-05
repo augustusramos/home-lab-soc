@@ -88,35 +88,62 @@ if [ ! -f "$DROPIN" ]; then
 fi
 
 # ---------------------------------------------------------------
-# 4. Receber syslog do pfSense (alertas do Suricata em EVE JSON +
-#    logs do firewall). UDP/514 só no IP do lab e só do pfSense.
-#    Bloco <ossec_config> extra, marcado, para ser idempotente.
+# 4. Receber syslog do pfSense, só no IP do lab e só da origem pfSense.
+#    - UDP/514: syslog nativo do pfSense (logs do firewall; mensagens
+#      curtas — o syslogd do FreeBSD corta UDP/IPv4 em 480 bytes).
+#    - TCP/514: pacote syslog-ng do pfSense enviando o eve.json do
+#      Suricata, uma linha JSON por mensagem, sem cabeçalho syslog
+#      (template com só $MSG + quebra de linha) -> decoder json nativo
+#      + regras 866xx.
+#    Um bloco <ossec_config> marcado por protocolo (idempotente).
 # ---------------------------------------------------------------
 : "${SYSLOG_ALLOWED:?}"
 OSSEC=/var/ossec/etc/ossec.conf
-MARK="home-lab-soc: syslog do pfSense"
-if ! grep -qF "$MARK" "$OSSEC"; then
-  BAK="$OSSEC.bak-$(date +%Y%m%d%H%M%S)"
-  cp -a "$OSSEC" "$BAK"
+CHANGED=0
+BAK=""
+
+ensure_syslog_block() {   # $1 = udp|tcp   $2 = marcador único
+  local proto="$1" mark="$2"
+  grep -qF -- "$mark" "$OSSEC" && return 0
+  [ -n "$BAK" ] || { BAK="$OSSEC.bak-$(date +%Y%m%d%H%M%S)"; cp -a "$OSSEC" "$BAK"; }
   cat >> "$OSSEC" <<XML
 
 <ossec_config>
-  <!-- $MARK -->
+  <!-- $mark -->
   <remote>
     <connection>syslog</connection>
     <port>514</port>
-    <protocol>udp</protocol>
+    <protocol>${proto}</protocol>
     <allowed-ips>${SYSLOG_ALLOWED}</allowed-ips>
     <local_ip>${LAB_IFACE_IP}</local_ip>
   </remote>
 </ossec_config>
 XML
-  if ! /var/ossec/bin/wazuh-analysisd -t >/dev/null 2>&1; then
-    log "ERRO: ossec.conf inválido após adicionar o syslog; restaurando $BAK"
-    cp -a "$BAK" "$OSSEC"; exit 1
-  fi
-  log "syslog remoto habilitado: udp/514 em ${LAB_IFACE_IP}, origem ${SYSLOG_ALLOWED}"
-  systemctl restart wazuh-manager
+  log "syslog remoto: ${proto}/514 em ${LAB_IFACE_IP}, origem ${SYSLOG_ALLOWED}"
+  CHANGED=1
+}
+
+# (o texto do marcador UDP é o original — não mudar, senão duplica o bloco)
+ensure_syslog_block udp "home-lab-soc: syslog do pfSense"
+ensure_syslog_block tcp "home-lab-soc: syslog TCP do pfSense (syslog-ng / eve.json)"
+
+restore_and_fail() {
+  log "ERRO: $1; restaurando $BAK"
+  cp -a "$BAK" "$OSSEC"; systemctl restart wazuh-manager || true; exit 1
+}
+
+if [ "$CHANGED" = 1 ]; then
+  /var/ossec/bin/wazuh-analysisd -t >/dev/null 2>&1 || restore_and_fail "ossec.conf inválido"
+  systemctl restart wazuh-manager || restore_and_fail "wazuh-manager não reiniciou"
+  for proto in udp tcp; do
+    ok=0
+    for i in $(seq 1 15); do
+      ss -H -ln --"$proto" "src ${LAB_IFACE_IP}:514" | grep -q . && { ok=1; break; }
+      sleep 2
+    done
+    [ "$ok" = 1 ] || restore_and_fail "${proto}/514 não abriu em ${LAB_IFACE_IP}"
+  done
+  log "syslog do pfSense ok (udp+tcp/514)"
 fi
 
 # ---------------------------------------------------------------
