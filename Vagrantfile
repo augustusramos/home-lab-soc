@@ -102,5 +102,7 @@ Vagrant.configure("2") do |config|
         "WAZUH_AGENT_VERSION" => WAZUH_AGENT_VERSION,
         "WAZUH_AGENT_NAME"    => "dvwa",
       }
+    # Troca a senha padrão do usuário vagrant (o alvo do cenário 02 é outro usuário)
+    d.vm.provision "harden", type: "shell", path: "provision/ubuntu-dvwa/harden.sh"
   end
 end

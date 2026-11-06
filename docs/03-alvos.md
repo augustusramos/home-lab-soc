@@ -52,6 +52,11 @@ Provisionamento:
    - Agente Wazuh (repositório oficial, chave GPG), coletando `access.log` e
      `error.log` do Apache (`log_format apache`) além do padrão (journald/syslog).
      Espera o agente **conectar** ao manager; falha se não conectar em 60 s.
+3. [`provision/ubuntu-dvwa/harden.sh`](../provision/ubuntu-dvwa/harden.sh) — troca a senha
+   padrão do usuário `vagrant` por uma **aleatória forte** (40 caracteres), gerada uma vez
+   e guardada **só na VM** (`/root/.vagrant-user-password`, modo 600). O Vagrant entra por
+   chave SSH, então nada no fluxo dele depende dessa senha. Rodar isolado:
+   `vagrant provision dvwa --provision-with harden` (com a NAT ligada).
 
 Acesso (de dentro do lab, ex.: Kali): `http://10.0.20.10/dvwa/` — `admin` / `password`
 (credencial padrão do DVWA, parte do alvo).
@@ -71,8 +76,11 @@ Acesso (de dentro do lab, ex.: Kali): `http://10.0.20.10/dvwa/` — `admin` / `p
   & $vbox controlvm dvwa acpipowerbutton      # desliga sozinho em ~11 s
   ```
   (`vagrant up/halt/ssh` esperam SSH pela NAT e travam até o timeout.)
-- Para rodar comandos no DVWA isolado: `VBoxManage guestcontrol` (Guest Additions, sem
-  rede). Copie um script e execute — passar comandos com aspas pela linha de comando
+- **Para rodar comandos no DVWA:** religue a NAT e use `vagrant ssh` (chave), depois
+  corte de novo. O `guestcontrol` abaixo **só funcionava enquanto a senha do `vagrant` era
+  a padrão** — depois do `harden.sh` ela não é conhecida fora da VM (de propósito).
+- Histórico: `VBoxManage guestcontrol` (Guest Additions, sem rede) foi usado para validar
+  o isolamento. Copie um script e execute — passar comandos com aspas pela linha de comando
   quebra no PowerShell 5.1:
   ```powershell
   & $vbox guestcontrol dvwa copyto --username vagrant --password vagrant .\teste.sh /tmp/teste.sh
@@ -95,18 +103,29 @@ Acesso (de dentro do lab, ex.: Kali): `http://10.0.20.10/dvwa/` — `admin` / `p
 | **Depois de cortar a NAT** | link `eth0` `carrier=0`; internet (`1.1.1.1:443`), gateway NAT e DNS **falham**; Wazuh `1514` **abre**; agente segue `Active` (keepalive após o corte) ✅ |
 | Desligamento por ACPI | **11 s**, sozinho ✅ (ver nota abaixo) |
 
-Snapshot: **`dvwa-isolado`** (VM desligada, NAT desconectada).
+Snapshots: **`dvwa-isolado`** (VM desligada, NAT desconectada) → **`dvwa-senha-forte`** (atual).
 
 **Observações**
 - **SCA:** na primeira varredura o agente gera ~120 alertas do *CIS Ubuntu 24.04*
   (nota 49%). Esperado num alvo vulnerável; é ruído para os cenários (filtrar
   `rule.groups: sca` na triagem).
-- **Usuário `vagrant` com senha `vagrant`:** padrão das boxes bento; o `guestcontrol`
-  acima usa ela. Para o **cenário 02 (brute force SSH)** isso é uma credencial fraca
-  real alcançável da Kali (ATT → DVWA liberado) — decidir no cenário se ela é o alvo
-  ou se é trocada/bloqueada antes.
-- **ACPI:** esta VM (mesma box, **2 vCPUs**) desliga normalmente, ao contrário da do
-  Wazuh (4 vCPUs, ver [Fase 3, 3.4](02-wazuh.md)). Pista para aquela investigação.
+- **Usuário `vagrant` × cenário 02 (decisão):** as boxes bento vêm com `vagrant`/`vagrant`
+  e a Kali alcança o SSH do DVWA (regra ATT #1) — um atalho acidental para o brute force.
+  **Decidido:** a senha do `vagrant` foi trocada por uma aleatória forte (`harden.sh`); no
+  **cenário 02** será criado um **usuário dedicado** (ex.: `suporte`) com senha fraca
+  **de propósito**, documentada no próprio cenário. Validado: a senha antiga é recusada
+  (`The specified user was not able to logon on guest`) e o SSH por chave do Vagrant segue
+  funcionando. Snapshot: `dvwa-senha-forte`.
+- **Desligamento (intermitente):** o primeiro ACPI desligou em 11 s; nas duas vezes
+  seguintes a VM **não desligou** — nem pelo botão ACPI nem por `systemctl poweroff`. Nos
+  dois casos o journal do boot anterior mostra o shutdown completo em ~2 s (última linha:
+  `lvm2-monitor` parado), o `VBoxService` encerra (`main Ended.`), sem erro de filesystem
+  no boot seguinte. Mesmo sintoma do Wazuh ([Fase 3, 3.4](02-wazuh.md)) — então **não** é
+  o número de vCPUs nem o botão ACPI: trava na **etapa final do kernel** (power-off depois
+  de tudo desmontado), de forma intermitente. Próximo passo de investigação: capturar o
+  console serial da VM num arquivo para ver a última mensagem do kernel.
+  **Procedimento enquanto isso:** ACPI → esperar `main Ended.` no `VBox.log` → só então
+  `controlvm <vm> poweroff`.
 
 ## 4.2 Windows Server 2022
 
@@ -117,6 +136,7 @@ _(etapa 3 — a fazer)_
 - [x] Etapa 0: disco do Wazuh expandido (31 → 61 GB) — [Fase 3](02-wazuh.md)
 - [x] Etapa 1: regras de firewall da seção 2.6 + snapshot `fw-fase4`
 - [x] Etapa 2: `dvwa` provisionado, agente ativo, logs do Apache no Wazuh, NAT cortada, snapshot `dvwa-isolado`
+- [x] Senha do `vagrant` no DVWA trocada por aleatória forte (decisão do cenário 02) + snapshot `dvwa-senha-forte`
 - [ ] `filterlog` do pfSense → Wazuh (Remote Logging, UDP/514) — regra 87701
 - [ ] Testes de firewall a partir da Kali (ATT → DVWA, ATT → Wazuh, ATT → internet)
 - [ ] Etapa 3: `windows` (Sysmon + agente)

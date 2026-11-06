@@ -179,6 +179,9 @@ convidado **nunca pede o power-off ao VirtualBox**: nenhum evento ACPI no log, 3
 vCPUs a 100% e o timer atrasando até o Vagrant forçar. ACPI está ligado; diferenças em
 relação ao pfSense (que desliga normal): 4 vCPUs, chipset ich9, paravirtualização KVM.
 Causa ainda não confirmada (precisa do console do kernel no final do shutdown).
+**Atualização (Fase 4):** a VM do DVWA (mesma box, 2 vCPUs) mostrou o mesmo sintoma de
+forma intermitente, também com `systemctl poweroff` — então não é o número de vCPUs
+([Fase 4, 4.1.2](03-alvos.md)).
 **Impacto:** baixo — quando o Vagrant força, os sistemas de arquivos já foram
 desmontados; o boot seguinte não mostra erro de filesystem e o indexer volta `green`.
 Só custa tempo (espera o timeout). Investigação pendente.
