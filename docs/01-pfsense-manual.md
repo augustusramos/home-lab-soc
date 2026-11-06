@@ -226,7 +226,8 @@ $vbox = "C:\Program Files\Oracle\VirtualBox\VBoxManage.exe"
 | `ce-2.9.0` | 2.9.0-RELEASE, wizard concluído, hostname corrigido, **antes do Suricata** |
 | `suricata-ids` | Suricata IDS em DMZ e ATT, Home Net `lab_home`, teste nmap OK |
 | `pre-syslog-ng` | igual ao anterior + RAM 4 GB; **VM desligada** — antes do pacote syslog-ng |
-| `syslog-ng-ok` | syslog-ng enviando o `eve.json` ao Wazuh (TCP/514), validado; **VM desligada** (estado atual) |
+| `syslog-ng-ok` | syslog-ng enviando o `eve.json` ao Wazuh (TCP/514), validado; **VM desligada** |
+| `fw-fase4` | regras de firewall da seção 2.6 aplicadas e validadas; **VM desligada** (estado atual) |
 
 Kali: `kali-original` — estado anterior ao lab (16 GB RAM, NIC NAT), antes de ir para a `lab-att`.
 
@@ -237,24 +238,73 @@ Kali: `kali-original` — estado anterior ao lab (16 GB RAM, NIC NAT), antes de 
 
 ## 2.6 Regras de firewall (Firewall → Rules)
 
-A lógica: deixar os **ataques do Kali cruzarem o pfSense** (para o Suricata ver), e
-deixar os **agentes mandarem logs ao Wazuh**, sem abrir a internet para os alvos.
+Estado final validado neste lab (Fase 4). Snapshot: `fw-fase4`.
 
-| Interface | Ação | Origem | Destino | Porta | Porquê |
-|---|---|---|---|---|---|
-| **ATT** | pass | ATT net | LAN net + DMZ net | any | atacante alcança os alvos (tráfego inspecionado) |
-| **ATT** | block | ATT net | WAN / "This firewall" | any | atacante não sai para internet nem administra o pfSense |
-| **LAN** | pass | Win alvo | Wazuh `.10` | 1514,1515,55000 | agente Wazuh → manager |
-| **DMZ** | pass | DVWA | Wazuh `.10` (LAN) | 1514,1515,55000 | agente Wazuh → manager |
-| **DMZ** | block | DMZ net | LAN net (exceto Wazuh) | any | DMZ não alcança a LAN livremente (segmentação) |
-| **LAN/DMZ** | pass | * | WAN | 80,443,53 | só durante a montagem (updates); depois desabilite |
+**Lógica:** os ataques da Kali **cruzam o pfSense** (e o Suricata), os agentes chegam ao
+Wazuh, e nada mais sai de cada segmento. Regras avaliadas **de cima para baixo**, na
+interface de **entrada**; a primeira que casar vence. Respostas de conexões permitidas
+voltam sozinhas (firewall com estado).
 
-> **Dica de aprendizado:** portas do Wazuh — `1514/udp(tcp)` (eventos do agente),
-> `1515/tcp` (registro/enrollment do agente), `55000/tcp` (API). São essas que os
-> alvos precisam alcançar no Wazuh.
+### 2.6.1 Aliases (*Firewall → Aliases*)
 
-Depois que tudo estiver instalado e atualizado, troque as regras de "pass para WAN"
-por **block** para isolamento total — é o estado final do lab.
+| Aba | Name | Type | Valor |
+|---|---|---|---|
+| IP | `WAZUH` | Host(s) | `10.0.10.10` |
+| IP | `DVWA` | Host(s) | `10.0.20.10` |
+| IP | `WIN` | Host(s) | `10.0.10.20` |
+| Ports | `WAZUH_AGENT` | Port(s) | `1514`, `1515` |
+| IP | `LAB_HOME` | Network(s) | LAN + DMZ (usado pelo Suricata, seção 2.7.2) |
+
+### 2.6.2 Regras por interface
+
+Todas IPv4. **Log** ligado só nos *block*: tentativas viram telemetria; nos *pass* o
+Suricata já registra o tráfego (e um scan geraria milhares de linhas).
+
+**ATT** (origem: Kali)
+
+| # | Ação | Protocolo | Origem → Destino | Porta | Log | Por quê |
+|---|---|---|---|---|---|---|
+| 1 | pass | any | ATT net → `DVWA` | any | — | ataques web/SSH (cenários 01–03) |
+| 2 | pass | any | ATT net → `WIN` | any | — | ataques ao Windows |
+| 3 | **block** | any | ATT net → `WAZUH` | any | ✅ | o atacante não derruba nem polui o SIEM |
+| 4 | **block** | any | ATT net → This Firewall | any | ✅ | sem administração do pfSense (DHCP segue liberado pelas regras automáticas) |
+| 5 | **block** | any | ATT net → any | any | ✅ | sem internet |
+
+**DMZ** (origem: DVWA)
+
+| # | Ação | Protocolo | Origem → Destino | Porta | Log | Por quê |
+|---|---|---|---|---|---|---|
+| 1 | pass | TCP | `DVWA` → `WAZUH` | `WAZUH_AGENT` | — | agente → manager (eventos 1514, enrollment 1515). A 55000 (API) **não**: agente não usa |
+| 2 | **block** | any | DMZ net → LAN net | any | ✅ | DVWA comprometido não pivota para a LAN |
+| 3 | **block** | any | DMZ net → ATT net | any | ✅ | **conexões novas** DVWA → Kali (reverse shell) bloqueadas; respostas aos ataques passam pelo estado. Se o cenário 03 precisar, regra temporária documentada |
+| 4 | **block** | any | DMZ net → any | any | ✅ | sem saída |
+
+**LAN** (origem: Wazuh, Windows)
+
+| # | Ação | Origem → Destino | Log | Por quê |
+|---|---|---|---|---|
+| — | (fixa) Anti-Lockout | LAN → LAN address (GUI) | — | padrão do pfSense |
+| — | **desativadas** (não apagadas) | "Default allow LAN to any" IPv4 e IPv6 | — | a LAN saía para tudo, inclusive internet pelo pfSense |
+| 1 | **block** | LAN net → any | ✅ | Wazuh e Windows saem pela NAT do Vagrant; o Windows fala com o Wazuh na mesma LAN, sem passar pelo pfSense |
+
+**WAN:** só a regra do `easyrule` (`10.0.2.2 → 10.0.2.15:443`, GUI pelo host — seção 2.5).
+
+> O que **não** depende destas regras: o syslog do pfSense → Wazuh (originado pelo
+> próprio firewall) e o tráfego Windows ↔ Wazuh (mesmo segmento L2).
+
+### 2.6.3 Validação (resultado real)
+
+Conferido com `pfctl -sr` (ordem das regras) e por testes a partir do Wazuh (LAN):
+
+| Teste | Esperado | Resultado |
+|---|---|---|
+| Wazuh → `10.0.20.1:443` (DMZ do pfSense) | bloqueado (LAN → any) | timeout ✅ |
+| Wazuh → `10.0.30.1:443` (ATT do pfSense) | bloqueado | timeout ✅ |
+| Wazuh → `10.0.10.1:443` (LAN do pfSense) | permitido (Anti-Lockout) | conectou ✅ — prova que o timeout acima é a regra, não a rede |
+| syslog-ng pfSense → Wazuh TCP/514 | continua | ESTABLISHED ✅ |
+
+Pendente (com a Kali e o DVWA no ar): Kali → `WAZUH:1514` bloqueado, Kali → internet
+bloqueado, Kali → DVWA:80 permitido, DVWA → Wazuh:1514 permitido.
 
 ---
 
@@ -441,7 +491,7 @@ volta sozinha. Snapshot: `syslog-ng-ok`.
 - [x] webConfigurator acessível via `https://127.0.0.1:8444`, senha trocada (salva no `.env`)
 - [x] Hostname `pfsense.lab.local`; Block RFC1918/bogon desmarcados na WAN
 - [x] Atualizado para a última estável (2.7.2 → 2.8.1 → **2.9.0-RELEASE**) + snapshot `ce-2.9.0`
-- [ ] Regras de firewall aplicadas
+- [x] Regras de firewall da seção 2.6 aplicadas e validadas (lado LAN) + snapshot `fw-fase4`
 - [x] RAM 4 GB, interfaces renomeadas (OPT1→DMZ, OPT2→ATT), hardware offloading desligado
 - [x] Suricata (IDS) em DMZ e ATT: ETOpen + GPLv2, EVE JSON, Block Offenders desligado
 - [x] Home Net = `lab_home` (LAN + DMZ), ATT fora do HOME_NET
