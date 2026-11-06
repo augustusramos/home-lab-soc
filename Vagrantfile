@@ -6,11 +6,19 @@
 #
 # Uso:
 #   vagrant up wazuh
-#   vagrant ssh wazuh
+#   vagrant up dvwa            # depois: .\scripts\lab-nat.ps1 -Vm dvwa -State off
+#   vagrant ssh <vm>
 
 Vagrant.require_version ">= 2.4.9"
 
 # --- Rede do lab (deve bater com o pfSense e o .env.example) ---
+# Box Linux fixada (mesma para todas as VMs Ubuntu)
+UBUNTU_BOX         = "bento/ubuntu-24.04"
+UBUNTU_BOX_VERSION = "202510.26.0"
+
+# Versão do agente = versão do manager (agente nunca mais novo que o manager)
+WAZUH_AGENT_VERSION = "4.14.9-1"
+
 LAB = {
   lan: { intnet: "lab-lan", gw: "10.0.10.1" },
   dmz: { intnet: "lab-dmz", gw: "10.0.20.1" },
@@ -27,8 +35,9 @@ Vagrant.configure("2") do |config|
   # LAN 10.0.10.10 · dashboard no host em https://127.0.0.1:8443
   # ------------------------------------------------------------------
   config.vm.define "wazuh" do |w|
-    w.vm.box      = "bento/ubuntu-24.04"
-    w.vm.hostname = "wazuh"
+    w.vm.box         = UBUNTU_BOX
+    w.vm.box_version = UBUNTU_BOX_VERSION
+    w.vm.hostname    = "wazuh"
     # O indexer leva mais que os 60 s padrão para parar; sem isso o
     # `vagrant halt` força o desligamento (equivale a tirar da tomada).
     w.vm.graceful_halt_timeout = 300
@@ -57,6 +66,41 @@ Vagrant.configure("2") do |config|
         "LAB_ROUTES"      => "10.0.20.0/24 10.0.30.0/24",
         # pfSense (IP na LAN) envia syslog: Suricata EVE JSON + firewall
         "SYSLOG_ALLOWED"  => LAB[:lan][:gw],
+      }
+  end
+
+  # ------------------------------------------------------------------
+  # Ubuntu + DVWA — alvo web INTENCIONALMENTE VULNERÁVEL
+  # DMZ 10.0.20.10 · sem port forward · NAT só para provisionar
+  # ------------------------------------------------------------------
+  config.vm.define "dvwa", autostart: false do |d|
+    d.vm.box         = UBUNTU_BOX
+    d.vm.box_version = UBUNTU_BOX_VERSION
+    d.vm.hostname    = "dvwa"
+    d.vm.graceful_halt_timeout = 120
+
+    d.vm.network "private_network", ip: "10.0.20.10",
+      virtualbox__intnet: LAB[:dmz][:intnet]
+
+    d.vm.provider "virtualbox" do |vb|
+      vb.name   = "dvwa"
+      vb.memory = 2048
+      vb.cpus   = 2
+    end
+
+    d.vm.provision "routes", type: "shell", path: "provision/common/lab-routes.sh",
+      env: {
+        "LAB_IFACE_IP" => "10.0.20.10",
+        "LAB_GW"       => LAB[:dmz][:gw],
+        "LAB_ROUTES"   => "10.0.10.0/24 10.0.30.0/24",
+      }
+    d.vm.provision "dvwa", type: "shell", path: "provision/ubuntu-dvwa/install.sh",
+      env: {
+        "DVWA_REF"            => "a96943dc1f52f390ee5df72144660636c4b7dd06",  # release 2.5
+        "DVWA_SECURITY"       => "low",
+        "WAZUH_MANAGER"       => "10.0.10.10",
+        "WAZUH_AGENT_VERSION" => WAZUH_AGENT_VERSION,
+        "WAZUH_AGENT_NAME"    => "dvwa",
       }
   end
 end
