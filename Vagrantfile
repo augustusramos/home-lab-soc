@@ -176,6 +176,9 @@ Vagrant.configure("2") do |config|
 
     # Ordem obrigatória (os scripts de telemetria recusam rodar antes do harden):
     #   1) vagrant up windows --provision-with files,lab-network,harden   (senha padrão)
+    #      -> ESPERADO: o Vagrant termina com WinRMAuthorizationError, porque tenta mais uma
+    #         conexão com a senha antiga depois que o harden a trocou (prova de que mudou).
+    #         Confira as linhas [harden] da saída antes de seguir.
     #   2) WIN_VAGRANT_PASSWORD_ROTATED=1 no .env
     #   3) vagrant provision windows --provision-with files,sysmon,logging,wazuh-agent
     # Os scripts vão para a VM pelo provisionador "file" (não há pasta compartilhada).

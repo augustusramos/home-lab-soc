@@ -1,4 +1,4 @@
-<#
+﻿<#
 .SYNOPSIS
   Conecta/desconecta o "cabo" da NIC NAT (NIC1) de uma VM do lab.
 
