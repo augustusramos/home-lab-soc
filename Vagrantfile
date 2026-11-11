@@ -7,6 +7,7 @@
 # Uso:
 #   vagrant up wazuh
 #   vagrant up dvwa            # depois: .\scripts\lab-nat.ps1 -Vm dvwa -State off
+#   vagrant up windows         # depois: .\scripts\lab-nat.ps1 -Vm windows -State off
 #   vagrant ssh <vm>
 
 Vagrant.require_version ">= 2.4.9"
@@ -16,8 +17,44 @@ Vagrant.require_version ">= 2.4.9"
 UBUNTU_BOX         = "bento/ubuntu-24.04"
 UBUNTU_BOX_VERSION = "202510.26.0"
 
+# Box Windows (comunidade: gusztavvargadr) — baixada por URL VERSIONADA para que o
+# Vagrant confira o SHA256 fixado aqui (box_download_checksum só vale com box_url).
+# Riscos registrados em docs/03-alvos.md (origem da ISO não verificável, Defender/UAC
+# alterados na imagem, Windows Update desligado).
+WIN_BOX        = "gusztavvargadr/windows-server-2022-standard-2607.0.0"
+WIN_BOX_URL    = "https://vagrantcloud.com/gusztavvargadr/boxes/windows-server-2022-standard/versions/2607.0.0/providers/virtualbox/amd64/vagrant.box"
+WIN_BOX_SHA256 = "3fa63a1d7dd6ff40e679ed0e968613a7da5b280ecef264e53edd3e0f514636d9"
+
+# Artefatos baixados DENTRO do Windows — SHA256 fixados (e assinatura conferida)
+SYSMON_URL        = "https://download.sysinternals.com/files/Sysmon.zip"   # URL não versionada
+SYSMON_SHA256     = "00ecf1b46aec99299d3ae0bca79dc621458bd014b20b509d7c5c8e8c8611aa54"  # Sysmon 15.22
+SYSMON_CFG_URL    = "https://github.com/olafhartong/sysmon-modular/releases/download/configs-a45dedb13a43/sysmonconfig-15.21.xml"
+SYSMON_CFG_SHA256 = "64bec37ba849c5f2934a55d2a29e7ddfae46a30d56f7f2908d1f8a454898797e"
+WAZUH_MSI_URL     = "https://packages.wazuh.com/4.x/windows/wazuh-agent-4.14.9-1.msi"
+WAZUH_MSI_SHA256  = "e3f18109d36c98c2f861f210fc6661226d99251b79321c5d7ff27821b906ea49"
+
 # Versão do agente = versão do manager (agente nunca mais novo que o manager)
 WAZUH_AGENT_VERSION = "4.14.9-1"
+
+# --- Segredos locais (.env, ignorado pelo git) ---
+# Leitor mínimo de KEY=VALUE; linhas vazias e com # são ignoradas. Nada daqui é impresso.
+DOTENV = {}
+env_path = File.join(__dir__, ".env")
+if File.exist?(env_path)
+  File.readlines(env_path, chomp: true).each do |line|
+    next if line.strip.empty? || line.lstrip.start_with?("#")
+    key, value = line.split("=", 2)
+    DOTENV[key.strip] = value.to_s.strip if key && value
+  end
+end
+
+# Windows: o Vagrant fala por WinRM com a senha do usuário vagrant.
+#  - Fase 1 (vagrant up): senha padrão da box ("vagrant").
+#  - Fase 2: `vagrant provision windows --provision-with harden` troca pela senha forte
+#    do .env (WIN_VAGRANT_PASSWORD); conferida a troca, WIN_VAGRANT_PASSWORD_ROTATED=1
+#    no .env faz o Vagrant passar a usar a senha nova.
+WIN_PASSWORD_ROTATED = DOTENV["WIN_VAGRANT_PASSWORD_ROTATED"] == "1"
+WIN_WINRM_PASSWORD   = WIN_PASSWORD_ROTATED ? DOTENV.fetch("WIN_VAGRANT_PASSWORD") : "vagrant"
 
 LAB = {
   lan: { intnet: "lab-lan", gw: "10.0.10.1" },
@@ -27,8 +64,12 @@ LAB = {
 
 Vagrant.configure("2") do |config|
   config.vm.box_check_update = false
-  # A pasta do repo é montada em /vagrant (somente scripts de provisionamento).
-  config.vm.synced_folder ".", "/vagrant"
+  # SEM pasta compartilhada. O padrão do Vagrant monta o repo (com o .env) em
+  # leitura/escrita dentro da VM, como compartilhamento permanente do VirtualBox: um alvo
+  # comprometido (root) poderia ler os segredos e alterar o Vagrantfile, que é código
+  # Ruby executado no host. Os provisionadores não precisam dela: o Vagrant envia os
+  # scripts por SSH/WinRM (e o Windows recebe a pasta provision/windows por "file").
+  config.vm.synced_folder ".", "/vagrant", disabled: true
 
   # ------------------------------------------------------------------
   # Wazuh SIEM/XDR — all-in-one (indexer + manager + dashboard)
@@ -104,5 +145,59 @@ Vagrant.configure("2") do |config|
       }
     # Troca a senha padrão do usuário vagrant (o alvo do cenário 02 é outro usuário)
     d.vm.provision "harden", type: "shell", path: "provision/ubuntu-dvwa/harden.sh"
+  end
+
+  # ------------------------------------------------------------------
+  # Windows Server 2022 — alvo na LAN 10.0.10.20 (Sysmon + agente Wazuh)
+  # sem port forward próprio · NAT só para provisionar
+  # ------------------------------------------------------------------
+  config.vm.define "windows", autostart: false do |w|
+    w.vm.box                        = WIN_BOX
+    w.vm.box_url                    = WIN_BOX_URL
+    w.vm.box_download_checksum_type = "sha256"
+    w.vm.box_download_checksum      = WIN_BOX_SHA256
+    w.vm.guest        = :windows
+    w.vm.communicator = "winrm"
+    w.winrm.username  = "vagrant"
+    w.winrm.password  = WIN_WINRM_PASSWORD   # ver "Segredos locais" no topo
+    w.vm.hostname     = "win-srv01"          # NetBIOS: máx. 15 caracteres
+    w.vm.boot_timeout = 900
+    w.vm.graceful_halt_timeout = 300
+
+    w.vm.network "private_network", ip: "10.0.10.20",
+      virtualbox__intnet: LAB[:lan][:intnet]
+
+    w.vm.provider "virtualbox" do |vb|
+      vb.name   = "windows"
+      vb.memory = 4096
+      vb.cpus   = 2
+      vb.gui    = false
+    end
+
+    # Ordem obrigatória (os scripts de telemetria recusam rodar antes do harden):
+    #   1) vagrant up windows --provision-with files,lab-network,harden   (senha padrão)
+    #   2) WIN_VAGRANT_PASSWORD_ROTATED=1 no .env
+    #   3) vagrant provision windows --provision-with files,sysmon,logging,wazuh-agent
+    # Os scripts vão para a VM pelo provisionador "file" (não há pasta compartilhada).
+    w.vm.provision "files", type: "file",
+      source: "provision/windows", destination: "C:/HomeLabSOC/provision/windows"
+    w.vm.provision "lab-network", type: "shell", path: "provision/windows/lab-network.ps1",
+      args: ["-LabIp", "10.0.10.20", "-Gateway", LAB[:lan][:gw],
+             "-Routes", "10.0.20.0/24,10.0.30.0/24"]
+    w.vm.provision "sysmon", type: "shell", path: "provision/windows/sysmon.ps1",
+      args: ["-SysmonUrl", SYSMON_URL, "-SysmonSha256", SYSMON_SHA256,
+             "-ConfigUrl", SYSMON_CFG_URL, "-ConfigSha256", SYSMON_CFG_SHA256]
+    # -RestoreDefender: remove a exclusão de C:\ herdada da box (decisão E: Defender ligado)
+    w.vm.provision "logging", type: "shell", path: "provision/windows/logging.ps1",
+      args: ["-RestoreDefender"]
+    w.vm.provision "wazuh-agent", type: "shell", path: "provision/windows/wazuh-agent.ps1",
+      args: ["-MsiUrl", WAZUH_MSI_URL, "-MsiSha256", WAZUH_MSI_SHA256,
+             "-Manager", "10.0.10.10", "-AgentName", "windows"]
+    # Troca a senha padrão do vagrant pela do .env — só quando chamado (passo 1 acima),
+    # antes da telemetria. A senha vai por variável de ambiente, nunca é impressa, e o
+    # script apaga os temporários do Vagrant em C:	mp.
+    w.vm.provision "harden", type: "shell", run: "never",
+      path: "provision/windows/harden.ps1",
+      env: { "LAB_NEW_PASSWORD" => DOTENV["WIN_VAGRANT_PASSWORD"].to_s }
   end
 end

@@ -13,6 +13,29 @@ por agente. Pré-requisitos: pfSense com as regras da
 > (internet direta, fora do pfSense) é usada **só no provisionamento** e depois
 > desconectada com [`scripts/lab-nat.ps1`](../scripts/lab-nat.ps1).
 
+## Isolamento: sem pasta compartilhada com o host
+
+**Achado (2026-11-11):** o padrão do Vagrant monta a pasta do projeto dentro de cada VM
+(`/vagrant` / `C:agrant`) em **leitura e escrita**, e o VirtualBox grava isso como
+compartilhamento **permanente** da VM (`SharedFolder…MachineMapping`). Ele existia até
+com o DVWA ligado pelo VirtualBox e com a NAT cortada. Um invasor com root no DVWA
+poderia `mount -t vboxsf vagrant /mnt` e:
+- **ler** o `.env` (segredos do lab);
+- **alterar** o `Vagrantfile` — que é código Ruby executado **no host** a cada `vagrant` →
+  fuga da VM para o host.
+
+**Correção:** `config.vm.synced_folder ".", "/vagrant", disabled: true` para todas as VMs
+(nenhum provisionador Linux usava `/vagrant`; o Windows recebe `provision/windows` pelo
+provisionador `file`). No DVWA o compartilhamento foi removido na hora
+(`VBoxManage sharedfolder remove dvwa --name vagrant`, VM desligada). No Wazuh (infra
+confiável, ATT → Wazuh bloqueado) sai no próximo `vagrant up`, que limpa os
+compartilhamentos antes de aplicar a config.
+
+Como conferir:
+```powershell
+& $vbox showvminfo <vm> --machinereadable | Select-String '^SharedFolder'   # não deve listar nada
+```
+
 ## 4.0 Orçamento de RAM
 
 Host: 31,7 GB, ~12 GB usados fora das VMs. **Tudo ligado não cabe** (20 GB de VMs).
