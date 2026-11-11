@@ -74,7 +74,7 @@ flowchart TB
 2. **pfSense:** [`docs/01-pfsense-manual.md`](docs/01-pfsense-manual.md)
 3. **Wazuh:** `vagrant up wazuh` — ver [`docs/02-wazuh.md`](docs/02-wazuh.md)
 4. **Alvos:** `vagrant up dvwa` + `.\scripts\lab-nat.ps1 -Vm dvwa -State off` — ver
-   [`docs/03-alvos.md`](docs/03-alvos.md) (Windows na etapa seguinte)
+   [`docs/03-alvos.md`](docs/03-alvos.md) e `vagrant up windows` (em duas fases — ver doc)
 5. **Validação:** agentes aparecendo no dashboard do Wazuh
 6. **Cenários:** executar os ataques em [`docs/cenarios/`](docs/cenarios/)
 
