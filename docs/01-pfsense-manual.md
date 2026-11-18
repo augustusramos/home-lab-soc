@@ -479,6 +479,105 @@ volta sozinha. Snapshot: `syslog-ng-ok`.
 > Firewall: tráfego originado pelo próprio pfSense é liberado por padrão — nenhuma
 > regra extra para chegar ao Wazuh na LAN.
 
+### 2.7.7 Logs do firewall (`filterlog`) ao Wazuh (syslog-ng, TCP/514)
+
+Os bloqueios das regras com **Log** (seção 2.6) também vão ao Wazuh, pelo mesmo pacote
+syslog-ng: **fonte** `/var/log/filter.log` → **TCP/514** com **cabeçalho syslog com data e
+hostname** — que é o que o decoder nativo `pf` e as regras 87700–87702 exigem.
+
+> **Por que não o Remote Logging (UDP/514) do pfSense?** Testado em 2026-11-18: as linhas
+> chegam **sem hostname** — `<134>Nov 18 10:06:22 filterlog[36360]: 1,92,,…`. O Wazuh lê
+> `filterlog[36360]:` como hostname e o `program_name` fica vazio → **No decoder matched**.
+> A regra base 87700 exige `<program_name>filterlog</program_name>`, e `program_name` vem da
+> pré-decodificação do cabeçalho — **nenhum decoder local consegue preenchê-lo**, então um
+> decoder customizado não resolveria sem trocar as regras. O formato RFC 5424 também não
+> decodifica. Por isso: syslog-ng montando o cabeçalho.
+
+*Services → Syslog-ng → Advanced* — três objetos **novos** (os do `eve.json` não mudam):
+
+| Name | Type | Object Parameters |
+|---|---|---|
+| `pf_filterlog` | Source | ver abaixo |
+| `wazuh_tcp_fw` | Destination | ver abaixo |
+| `filterlog_to_wazuh` | Log | `{ source(pf_filterlog); destination(wazuh_tcp_fw); };` |
+
+```
+# pf_filterlog (Source) — SEM flags(no-parse): o syslog-ng separa HOST/PROGRAM/PID/MSG
+{
+  file("/var/log/filter.log"
+    follow-freq(1)
+    keep-hostname(yes)
+  );
+};
+```
+```
+# wazuh_tcp_fw (Destination) — template próprio: data BSD + hostname + programa[pid]
+{
+  network("10.0.10.10"
+    transport("tcp")
+    port(514)
+    template("${DATE} ${HOST} ${PROGRAM}[${PID}]: ${MSG}\n")
+    template-escape(no)
+    persist-name("wazuh_tcp_fw")
+  );
+};
+```
+- **`persist-name` é obrigatório:** já existe outro `network("10.0.10.10" tcp 514)` (o do
+  `eve.json`); sem nome próprio o syslog-ng recusa a configuração. Cada fluxo abre a **sua**
+  conexão TCP (duas ESTABLISHED para `10.0.10.10:514`).
+- **Use `${DATE}`, não `${BSDDATE}`:** com `${BSDDATE}` a data saiu **vazia** neste pacote
+  (payload começando com espaço: `" pfSense filterlog[…]"`, 172 bytes) → No decoder matched.
+  `${HOST}`, `${PROGRAM}`, `${PID}` e `${MSG}` funcionam. Lição: o `wazuh-logtest` valida o
+  **formato final**, não a macro — conferir a linha real na rede (tcpdump) depois de aplicar.
+
+**Comportamento do pacote:** ao salvar a edição de um objeto, o pacote **parou o syslog-ng e
+não o religou** — foi preciso iniciar em *Status → Services*. Depois de qualquer mudança no
+syslog-ng, conferir que está **Running** e que há **duas** conexões para `10.0.10.10:514`
+(`sockstat -4 -c | grep 10.0.10.10`).
+
+**Os dois fluxos na mesma TCP/514 não se confundem** (testado na mesma sessão do
+`wazuh-logtest`): `eve.json` chega como JSON puro (começa com `{`) → decoder `json` → 86601;
+`filterlog` chega com cabeçalho e `program_name=filterlog` → decoder `pf`. Uma linha de outro
+programa no mesmo formato (ex.: `dhcpd`) → No decoder matched.
+
+#### Validação (resultado real, 2026-11-18)
+
+| Verificação | Resultado |
+|---|---|
+| Linha na TCP/514 (tcpdump) | `Nov 18 16:31:53 pfSense filterlog[36360]: 1,92,,1793966940,em1,match,block,…` ✅ |
+| Rajada de bloqueios (10 conexões paralelas Wazuh → `10.0.20.1:1000-1009`) | **87702 (nível 10)** "Multiple pfSense firewall blocks events from same source" — `hostname=pfSense`, `program=filterlog`, `decoder=pf`, `location=10.0.10.1`, origem `10.0.10.10`, `action=block`, MITRE T1110, agregando os 87701 anteriores ✅ |
+
+> ⚠️ **A 87701 nunca aparece no `alerts.json` nem no dashboard — por projeto.** Ela tem
+> `<options>no_log</options>` ("we don't log firewall events, because they go to their own
+> log file"), e o `logs/firewall/firewall.log` do Wazuh fica **vazio** porque o decoder `pf`
+> não é do tipo firewall. Bloqueios isolados são processados e descartados em silêncio; o
+> que vira alerta é a **87702** (≥ 18 bloqueios da mesma origem em 45 s). O `wazuh-logtest`
+> mostra "Alert to be generated" para a 87701 porque **ignora o `no_log`**. Ver bloqueios
+> individuais no SIEM exigiria uma regra local derivada da 87701 (pendência).
+
+**Histórico (decidido: aceitar a rajada) — ela não aconteceu.** O `filter.log` tinha **2.545
+linhas** (desde 4/11 16:45, rotação por tamanho), mas a conexão do `filterlog` recebeu só
+**9.196 bytes** desde ~19:28 UTC (≈ 40 linhas, as dos testes; o histórico daria ~450 KB) e
+a única 87702 do dia é a do teste (19:33:25 UTC). O `file()` do syslog-ng começou a ler
+**pelo fim** do arquivo — ao contrário do `wildcard-file()` do `eve.json`, que leu desde o
+início.
+
+**Intervalos com o syslog-ng parado (2026-11-18, horário local / UTC):**
+
+| Intervalo | Causa | Efeito |
+|---|---|---|
+| ~10:22–10:26 / 13:22–13:26 | destino `wazuh_tcp` (do `eve.json`) **apagado por engano** na interface e recriado igual ao original | nenhum envio (`eve.json` nem `filterlog`) nesse intervalo |
+| ~16:27–16:28 / 19:27–19:28 | o *save* da edição do `wazuh_tcp_fw` **parou o serviço e não o religou**; iniciado manualmente | idem |
+
+Nos dois casos os eventos ficam nos arquivos do pfSense e o syslog-ng retoma da posição
+salva — mas **não houve tráfego nas interfaces do Suricata** desde então para provar que o
+`eve.json` voltou a chegar (a conexão dele segue ESTABLISHED, com 0 bytes). Validação
+pendente: tráfego da Kali na ATT (ex.: `sudo nmap -sS -Pn -p 1433,3306 10.0.20.1`) → 86601.
+
+Com o novo caminho validado, o **Remote Logging (UDP/514)** do pfSense fica **liberado para
+ser desligado** (redundante e não decodificável). O listener UDP/514 do Wazuh continua
+configurado, sem uso.
+
 ---
 
 ## ✅ Checklist da Fase 2
@@ -497,6 +596,10 @@ volta sozinha. Snapshot: `syslog-ng-ok`.
 - [x] Home Net = `lab_home` (LAN + DMZ), ATT fora do HOME_NET
 - [x] Teste: `nmap -sS -Pn 10.0.20.1` da Kali gera alertas ET SCAN na ATT ([cenário 01](cenarios/01-nmap-recon.md)) + snapshot `suricata-ids`
 - [x] `eve.json` → Wazuh via pacote syslog-ng (TCP/514, JSON puro): alertas do cenário 01 no Wazuh (regra 86601) + snapshot `syslog-ng-ok`
+- [x] `filterlog` → Wazuh via syslog-ng (TCP/514, cabeçalho com data e hostname): 87702 validada (seção 2.7.7)
+- [ ] Remote Logging UDP/514 desligado no pfSense
+- [ ] Revalidar o `eve.json` com tráfego da Kali depois das paradas do syslog-ng (86601)
+- [ ] Regra local para ver bloqueios individuais (87701 é `no_log`)
 - [ ] Teste contra o DVWA (`10.0.20.10`) depois de subir o Ubuntu e aplicar as regras da 2.6
 
 Próximo: **Fase 3 — Wazuh** (Vagrant + provisionamento all-in-one).
