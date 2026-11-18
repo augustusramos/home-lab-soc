@@ -136,6 +136,25 @@ if [ "$(cat "$DROPIN2" 2>/dev/null)" != "$WANT2" ]; then
 fi
 
 # ---------------------------------------------------------------
+# 3d. KillMode=control-group (incidente 2026-11-18, 2ª parte).
+#     A unidade do pacote usa KillMode=process: no stop o systemd só
+#     encerra o processo principal e deixa vivo o que sobrar. Num
+#     `systemctl restart`, o processo mestre da API (wazuh_apid.py)
+#     sobreviveu órfão, preso à porta 55000 e com os workers mortos ->
+#     "Error 900 ... process pool is not usable" -> authenticate 500 ->
+#     "No API available to connect" no dashboard. Com control-group, depois
+#     do ExecStop o systemd encerra TUDO que restar na unidade (SIGTERM e,
+#     estourando o TimeoutStopSec, SIGKILL).
+# ---------------------------------------------------------------
+DROPIN3=/etc/systemd/system/wazuh-manager.service.d/30-home-lab-killmode.conf
+WANT3=$(printf '[Service]\nKillMode=control-group\n')
+if [ "$(cat "$DROPIN3" 2>/dev/null)" != "$WANT3" ]; then
+  printf '%s\n' "$WANT3" > "$DROPIN3"
+  systemctl daemon-reload
+  log "wazuh-manager: KillMode=control-group ($DROPIN3)"
+fi
+
+# ---------------------------------------------------------------
 # 4. Receber syslog do pfSense, só no IP do lab e só da origem pfSense.
 #    - UDP/514: syslog nativo do pfSense (logs do firewall; mensagens
 #      curtas — o syslogd do FreeBSD corta UDP/IPv4 em 480 bytes).

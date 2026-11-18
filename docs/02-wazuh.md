@@ -333,6 +333,59 @@ Testado de verdade:
 - A VM do Wazuh é a que mais sofre com desligamento abrupto: manter o notebook na tomada
   e **desligar as VMs** (ou salvar o estado) antes de sair.
 
+### 3.6.1 Segunda falha, causada pelo teste: "No API available to connect" / token 500
+
+Depois da correção, o dashboard passou a mostrar `[API connection] No API available to
+connect` e `Error getting the authorization token - status code 500`, mesmo em aba nova.
+**A causa foi o próprio teste de prevenção** (o `systemctl restart` das 12:36), que foi
+validado só pelo critério do hook de `.pid` — **sem conferir a API depois**.
+
+| Quando (UTC) | Evento |
+|---|---|
+| 12:35:24 | O start do teste sobe a API: processo mestre `wazuh_apid.py` **PID 12022**. |
+| 12:36:01 | `systemctl restart wazuh-manager`. A unidade do pacote usa **`KillMode=process`**: o `wazuh-control stop` mata os workers da API, mas o **mestre sobrevive** — journal: `Unit process 12022 (python3) remains running after unit stopped`. |
+| 12:36:28 | O start novo tenta subir outra API: `[Errno 98] ... ('0.0.0.0', 55000): address already in use`. |
+| 12:39+ | Quem atende na 55000 é o **órfão 12022**, sem workers: toda chamada → `Error 900 - One of the API child processes terminated abruptly. The API process pool is not usable anymore` (47×). `POST /security/user/authenticate` → **500** → "No API available". |
+
+Os daemons do manager e o `wazuh-db` estavam **saudáveis** (processo real, socket novo); o
+problema era só a API órfã.
+
+**Correção:** `systemctl stop wazuh-manager` → o 12022 continuava vivo → `kill -TERM 12022`
+(saiu sem precisar de SIGKILL) → nenhum processo do Wazuh restante e porta 55000 livre →
+`systemctl start wazuh-manager`.
+
+**Prevenção (passo 3d do [`install.sh`](../provision/wazuh/install.sh)):** drop-in
+`30-home-lab-killmode.conf` com **`KillMode=control-group`** — depois do `ExecStop`, o
+systemd encerra **tudo** que restar na unidade (SIGTERM; SIGKILL se estourar o
+`TimeoutStopSec` de 45 s). Sobrescreve a escolha do pacote (`KillMode=process`).
+
+Drop-ins da unidade agora:
+```
+10-home-lab-timeout.conf     TimeoutStartSec=300
+20-home-lab-stale-pids.conf  ExecStartPre=/usr/local/sbin/wazuh-clean-stale-pids
+30-home-lab-killmode.conf    KillMode=control-group
+```
+
+**Validação — critério completo depois de CADA operação** (script com `authenticate`,
+`GET /agents`, órfãos = processos do Wazuh mais antigos que o start atual, e `wazuh-db`
+pelo `ps` + socket):
+
+| Operação | `authenticate` | `GET /agents` | Órfãos | `wazuh-db` |
+|---|---|---|---|---|
+| Correção (stop → kill do órfão → start) | 200 ✅ | 200 ✅ | 0 ✅ | real, socket novo ✅ |
+| `restart` 1 (com `control-group`) | 200 ✅ | 200 ✅ | 0 ✅ | real, socket novo ✅ |
+| `restart` 2 (com `control-group`) | 200 ✅ | 200 ✅ | 0 ✅ | real, socket novo ✅ |
+
+Nos dois restarts: nenhum `remains running after unit stopped`, nenhum `address already in
+use` (a única ocorrência do dia é a das 12:36:28); cada stop levou ~30 s (o
+`wazuh-control` espera a API encerrar), dentro dos 45 s.
+
+**Lições (complemento)**
+- Testar uma correção é testar o **serviço**, não só o mecanismo: depois de qualquer
+  start/restart do manager, validar a **API** (`authenticate` → 200), não só os daemons.
+- `KillMode=process` + um processo lento para sair = órfão segurando a porta. Num
+  serviço com vários processos, preferir `control-group`.
+
 ---
 
 ## ✅ Checklist da Fase 3
@@ -348,6 +401,7 @@ Testado de verdade:
 - [x] Suricata (pfSense) → Wazuh: alertas do `eve.json` no dashboard (regra 86601) — seção 3.5
 - [x] Agentes `dvwa` e `windows` registrados (Fase 4)
 - [x] Prevenção contra `.pid` velhos após desligamento abrupto (incidente 3.6)
+- [x] `KillMode=control-group`: `restart` sem API órfã (incidente 3.6.1)
 
 Próximo: **integração Suricata → Wazuh**, depois **Fase 4** (alvos + regras de firewall
 da seção 2.6).
