@@ -101,6 +101,41 @@ if [ ! -f "$DROPIN" ]; then
 fi
 
 # ---------------------------------------------------------------
+# 3c. .pid velhos depois de desligamento abrupto (incidente 2026-11-18).
+#     /var/ossec/var/run fica em disco: se a VM cai sem desligar, os .pid
+#     sobrevivem. No boot seguinte o PID antigo pode ter sido reaproveitado
+#     por OUTRO daemon do Wazuh (ex.: wazuh-db-1426.pid -> wazuh-authd), o
+#     wazuh-control acha que o wazuh-db "already running" e nunca o inicia
+#     -> API 500 em /agents -> dashboard repete em rajada -> 429.
+#     Antes de cada start, se NENHUM daemon do Wazuh estiver rodando, os
+#     .pid só podem ser velhos: apaga. (Num restart o stop já parou tudo.)
+# ---------------------------------------------------------------
+CLEAN=/usr/local/sbin/wazuh-clean-stale-pids
+cat > "$CLEAN.new" <<'SH'
+#!/bin/sh
+# Chamado pelo ExecStartPre do wazuh-manager (Home Lab SOC).
+RUN=/var/ossec/var/run
+if pgrep -f '^/var/ossec/(bin|framework)/' >/dev/null; then
+  echo "home-lab: daemons do Wazuh em execucao; .pid mantidos"
+  exit 0
+fi
+n=$(ls "$RUN"/*.pid 2>/dev/null | wc -l)
+rm -f "$RUN"/*.pid
+echo "home-lab: $n arquivo(s) .pid velho(s) removido(s) de $RUN"
+SH
+if ! cmp -s "$CLEAN.new" "$CLEAN" 2>/dev/null; then
+  install -m 0755 "$CLEAN.new" "$CLEAN"; log "instalado $CLEAN"
+fi
+rm -f "$CLEAN.new"
+DROPIN2=/etc/systemd/system/wazuh-manager.service.d/20-home-lab-stale-pids.conf
+WANT2=$(printf '[Service]\nExecStartPre=%s\n' "$CLEAN")
+if [ "$(cat "$DROPIN2" 2>/dev/null)" != "$WANT2" ]; then
+  printf '%s\n' "$WANT2" > "$DROPIN2"
+  systemctl daemon-reload
+  log "wazuh-manager: ExecStartPre limpa .pid velhos ($DROPIN2)"
+fi
+
+# ---------------------------------------------------------------
 # 4. Receber syslog do pfSense, só no IP do lab e só da origem pfSense.
 #    - UDP/514: syslog nativo do pfSense (logs do firewall; mensagens
 #      curtas — o syslogd do FreeBSD corta UDP/IPv4 em 480 bytes).

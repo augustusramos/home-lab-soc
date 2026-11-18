@@ -266,6 +266,75 @@ Filtro no dashboard (*Threat Hunting*): `rule.groups: suricata` ou `rule.id: 866
 
 ---
 
+## 3.6 Incidente: dashboard com "3002 - Request failed with status code 429" (2026-11-18)
+
+Relato no formato de post-mortem. **Nenhuma configuração de limite foi alterada**
+(`max_request_per_minute` segue no padrão, 300).
+
+**Sintoma:** o dashboard mostrava `[API connection] 3002 - Request failed with status code
+429` e não se recuperava depois de alguns minutos.
+
+**Linha do tempo (UTC)**
+
+| Quando | Evento |
+|---|---|
+| 2026-11-12 ~14:36 | A VM do Wazuh é **desligada de forma abrupta**, com tudo ligado — o notebook provavelmente dormiu, ficou sem bateria ou foi desligado (o operador estava fora). O journal desse boot termina **sem sequência de desligamento**, e o `ossec.log` ganhou **1.339 bytes nulos** (marca típica de corte de energia). Os arquivos `/var/ossec/var/run/*.pid` sobreviveram (ficam em disco). |
+| 2026-11-18 12:08 | Boot. O PID **1426** — o mesmo do `wazuh-db-1426.pid` velho — é reaproveitado pelo **`wazuh-authd`**. |
+| 12:09:26 | O `wazuh-control start` vê o `.pid` apontando para um processo **vivo e do Wazuh** e registra **`wazuh-db already running...`** — e **nunca inicia o `wazuh-db`**. O `wazuh-control status` passa a mostrar "running" (ele também se guia pelos `.pid`). |
+| 12:09+ | `remoted`, `analysisd` e `modulesd` reclamam `Unable to connect to socket 'queue/db/wdb'`; a matriz MITRE não carrega. Na API, **288 erros 500** (`Error 2005 - Could not connect to wdb socket`), principalmente em `GET /agents`. |
+| 12:11–12:17 | O dashboard (usuário `wazuh-wui`, `127.0.0.1`) **repete as chamadas em rajada** (`/manager/info`, `/security/user/authenticate`, `/agents`): até **407 req/min**. Acima de **300/min** a API responde **429**. |
+| 12:28 | Correção: `systemctl stop wazuh-manager` → nenhum processo restante → `start`. O próprio *stop* já limpou o `.pid` (com o `authd` parado, o PID 1426 deixou de ser "do Wazuh"). `Started wazuh-db...`. |
+
+**Causa raiz:** `.pid` velho + **reuso do PID por outro daemon do Wazuh** depois de um
+desligamento abrupto. O 429 é **sintoma** (o dashboard repetindo chamadas que davam 500),
+não a causa — aumentar o limite só esconderia o problema.
+
+**Como foi diagnosticado (sem mudar nada):**
+```bash
+sudo tail /var/ossec/logs/api.log                       # 429 e 500 "Error 2005 ... wdb socket"
+sudo grep -n max_request_per_minute /var/ossec/api/configuration/api.yaml   # comentado = padrão 300
+ps -C wazuh-db                                         # NENHUM processo (o status dizia "running")
+ls -la /var/ossec/queue/db/wdb                         # socket de 12/11, sem ninguém escutando
+ls /var/ossec/var/run/ | grep wazuh-db                 # wazuh-db-1426.pid e wazuh-db-1444.pid
+ps -p 1426                                             # 1426 = wazuh-authd (PID reaproveitado)
+journalctl -u wazuh-manager -b | grep wazuh-db          # "wazuh-db already running..."
+```
+O `global.db` foi conferido numa cópia somente leitura (`PRAGMA integrity_check` → `ok`):
+não houve corrupção de banco.
+
+**Validação depois da correção**
+
+| Verificação | Resultado |
+|---|---|
+| `wazuh-db` | processo real (PID 8386, 12:29:04) ✅ |
+| Socket `wdb` | recriado em 2026-11-18 12:29, com o `wazuh-db` escutando ✅ |
+| API desde o restart | só respostas 200; **0** `Error 2005`; 0 erros de socket no `ossec.log` ✅ |
+| Volume do dashboard | de 300–500 req/min para ~5 req/min; **sem 429** ✅ |
+| `GET /agents` (a chamada que falhava) | **200**: `000 wazuh active`, `001 dvwa`, `002 windows` (4.14.9; `disconnected` porque as VMs estavam desligadas) ✅ |
+
+**Prevenção (no provisionamento, passo 3c do [`install.sh`](../provision/wazuh/install.sh)):**
+drop-in `20-home-lab-stale-pids.conf` com
+`ExecStartPre=/usr/local/sbin/wazuh-clean-stale-pids`. Antes de cada start, se **nenhum**
+daemon do Wazuh estiver rodando, os `.pid` só podem ser velhos e são apagados. A lógica
+fica num script próprio porque o systemd expande `$` nas linhas de comando da unidade.
+
+Testado de verdade:
+- **Simulação do incidente:** manager parado + dois `.pid` falsos (um apontando para um
+  PID **vivo**) → no start, `home-lab: 2 arquivo(s) .pid velho(s) removido(s)` →
+  `Started wazuh-db`, processo real, socket novo ✅
+- **`restart` normal:** o hook viu processos do Wazuh ainda terminando e **não apagou
+  nada** (`.pid mantidos`); o restart funcionou ✅
+
+**Lições**
+- Um "running" no `wazuh-control status` **não prova** que o daemon existe — conferir com
+  `ps`/socket.
+- Erro de *rate limit* costuma ser efeito de retentativas; procurar o erro **anterior** (aqui,
+  o 500) antes de mexer no limite.
+- A VM do Wazuh é a que mais sofre com desligamento abrupto: manter o notebook na tomada
+  e **desligar as VMs** (ou salvar o estado) antes de sair.
+
+---
+
 ## ✅ Checklist da Fase 3
 
 - [x] Vagrant 2.4.9 instalado
@@ -277,7 +346,8 @@ Filtro no dashboard (*Threat Hunting*): `rule.groups: suricata` ou `rule.id: 866
 - [x] Snapshot `wazuh-4.14.9-limpo` (VM desligada) — ver incidente na 3.4
 - [x] `TimeoutStartSec=300` + syslog do pfSense (UDP e TCP/514) aplicados (`vagrant provision wazuh`)
 - [x] Suricata (pfSense) → Wazuh: alertas do `eve.json` no dashboard (regra 86601) — seção 3.5
-- [ ] Agentes (Windows, Ubuntu+DVWA) — Fase 4
+- [x] Agentes `dvwa` e `windows` registrados (Fase 4)
+- [x] Prevenção contra `.pid` velhos após desligamento abrupto (incidente 3.6)
 
 Próximo: **integração Suricata → Wazuh**, depois **Fase 4** (alvos + regras de firewall
 da seção 2.6).
