@@ -131,6 +131,41 @@ isolamento total.
 ```
 Esperado: `7.2.20r175154` (ou superior).
 
+## 0.4 Relógio do lab (achado de 2026-11-21)
+
+Num SIEM, a hora de cada fonte é evidência — se as fontes divergem, a correlação mente.
+
+**Quem dita a hora de quem:**
+
+| Máquina | Fonte de hora |
+|---|---|
+| Host Windows | `w32time` — **não estava sincronizando** (fonte "Local CMOS Clock") |
+| pfSense | NTP pela WAN (hora real) |
+| Wazuh, DVWA, Kali, Windows | Guest Additions do VirtualBox (`vboxadd-service`/VBoxService): **copiam a hora do host**. DVWA e Windows não têm internet, então não teriam NTP de qualquer forma |
+
+**Sintoma:** uma 87702 com timestamp do Wazuh 11:54:13 UTC agregava linhas do pfSense
+marcadas 11:54:42 UTC. O pfSense estava certo; o host — e com ele o Wazuh — estava **~35 s
+atrasado**.
+
+**Efeito colateral durante o diagnóstico:** `timedatectl timesync-status` no Wazuh ativou
+via D-Bus o `systemd-timesyncd` (habilitado, mas parado). Ele adiantou o relógio do Wazuh
+~35 s de uma vez (12:18 UTC) e, como o `vboxadd-service` declara
+`Conflicts=systemd-timesyncd.service`, o systemd **parou o `vboxadd-service`**. Eventos do
+Wazuh perto de 12:18 UTC têm esse salto. Lição: no Wazuh, use só `timedatectl` (sem
+`timesync-status`) para consultar.
+
+**Correção aplicada:** o host foi acertado **manualmente** (`Set-Date`, +34,4 s; `w32tm
+/stripchart /computer:time.windows.com` → ~0,05 s). Depois, `systemctl start
+vboxadd-service` no Wazuh (o timesyncd parou sozinho pelo conflito): Wazuh = host = hora
+real.
+
+> ⚠️ **Pendente: sincronização automática do host.** Com `w32tm /config
+> /manualpeerlist:"time.windows.com,0x9" /syncfromflags:manual /update` + restart do
+> serviço, o `w32tm /resync` sempre responde "não havia dados de hora disponíveis",
+> embora o `stripchart` contra `time.windows.com` funcione. Até resolver, o host deriva de
+> novo — conferir o `stripchart` antes de cenários com correlação de horários e acertar
+> com `Set-Date` se passar de ~1 s.
+
 ---
 
 ## ✅ Checklist da Fase 0
@@ -138,5 +173,6 @@ Esperado: `7.2.20r175154` (ou superior).
 - [x] Hyper-V/VBS desativado e `VirtualizationBasedSecurityStatus = 0` após reboot
 - [x] `systeminfo` não mostra mais "Hipervisor detectado"
 - [x] `VBoxManage --version` responde
+- [ ] Sincronização automática do relógio do host (`w32tm /resync` falha; acerto manual em 2026-11-21 — seção 0.4)
 
 Quando os três estiverem OK, seguimos para a **Fase 2 (pfSense)**.

@@ -245,7 +245,7 @@ a VM.
 - [x] Etapa 2: `dvwa` provisionado, agente ativo, logs do Apache no Wazuh, NAT cortada, snapshot `dvwa-isolado`
 - [x] Senha do `vagrant` no DVWA trocada por aleatória forte (decisão do cenário 02) + snapshot `dvwa-senha-forte`
 - [x] `filterlog` do pfSense → Wazuh — via **syslog-ng/TCP** (o Remote Logging UDP chega sem hostname); 87701 é `no_log`, validado pela **87702** ([Fase 2, 2.7.7](01-pfsense-manual.md))
-- [ ] Testes de firewall a partir da Kali (ATT → DVWA, ATT → Wazuh, ATT → internet)
+- [x] Testes de firewall a partir da Kali (ATT → DVWA, ATT → Wazuh, ATT → internet) — 01-pfsense-manual.md seção 2.6.3, 2026-11-21
 - [x] Etapa 3: `windows` — senha trocada antes da telemetria, Sysmon + agente, NAT cortada, snapshot `windows-isolado`
 - [ ] Regra de exceção para o falso positivo `__PSScriptPolicyTest_*` (92205/92213)
 - [ ] Investigar o desligamento intermitente das VMs Ubuntu (console serial)

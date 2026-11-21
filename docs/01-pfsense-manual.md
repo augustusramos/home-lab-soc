@@ -314,8 +314,19 @@ Conferido com `pfctl -sr` (ordem das regras) e por testes a partir do Wazuh (LAN
 | Wazuh → `10.0.10.1:443` (LAN do pfSense) | permitido (Anti-Lockout) | conectou ✅ — prova que o timeout acima é a regra, não a rede |
 | syslog-ng pfSense → Wazuh TCP/514 | continua | ESTABLISHED ✅ |
 
-Pendente (com a Kali e o DVWA no ar): Kali → `WAZUH:1514` bloqueado, Kali → internet
-bloqueado, Kali → DVWA:80 permitido, DVWA → Wazuh:1514 permitido.
+**Testes com a Kali e o DVWA no ar (2026-11-21, 09:44 local / 12:44 UTC).** Kali com
+`nc -zv -w3`; conferido no Wazuh com captura em `eth1` (pacotes vindos da Kali + linhas de
+`filterlog` que o syslog-ng entrega na TCP/514):
+
+| Teste | Esperado | Na origem | Confirmação no Wazuh |
+|---|---|---|---|
+| Kali → `WAZUH:1514` | bloqueado (ATT regra 3) | timed out ✅ | **0 pacotes** da Kali chegaram ao Wazuh; 3 linhas `filterlog` `em3 block tcp → 10.0.10.10:1514` (09:44:46–48: SYN + 2 retransmissões) |
+| Kali → internet (`1.1.1.1:443`) | bloqueado (ATT regra 6) | timed out ✅ | 3 linhas `em3 block tcp → 1.1.1.1:443` (09:45:09–11) |
+| Kali → `DVWA:80` | permitido (ATT regra 1) | open ✅ | sem linha no `filterlog` — *pass* sem log, como projetado |
+| DVWA → `WAZUH:1514` | permitido (DMZ regra 1) | — | agente `dvwa` (001) **Active**, conexão `10.0.20.10 → 10.0.10.10:1514` ESTABLISHED ✅ |
+
+As poucas linhas por teste ficam abaixo do limiar da 87702 (18 em 45 s): os bloqueios são
+processados pela 87701 (`no_log`) sem virar alerta — ver seção 2.7.7.
 
 ---
 
@@ -619,6 +630,7 @@ configurado, sem uso.
 - [x] Revalidar o `eve.json` com tráfego da Kali depois das paradas do syslog-ng (86601, 2026-11-21)
 - [x] Regra ATT DNS sem log (87702 falsa no boot da Kali) + snapshot `syslog-ng-filterlog`
 - [ ] Regra local para ver bloqueios individuais (87701 é `no_log`)
+- [x] Testes de firewall com a Kali e o DVWA no ar (2.6.3, 2026-11-21)
 - [ ] Teste contra o DVWA (`10.0.20.10`) depois de subir o Ubuntu e aplicar as regras da 2.6
 
 Próximo: **Fase 3 — Wazuh** (Vagrant + provisionamento all-in-one).
