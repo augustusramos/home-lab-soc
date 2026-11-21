@@ -574,8 +574,8 @@ salva — mas **não houve tráfego nas interfaces do Suricata** desde então pa
 `eve.json` voltou a chegar (a conexão dele segue ESTABLISHED, com 0 bytes). Validação
 pendente: tráfego da Kali na ATT (ex.: `sudo nmap -sS -Pn -p 1433,3306 10.0.20.1`) → 86601.
 
-Com o novo caminho validado, o **Remote Logging (UDP/514)** do pfSense fica **liberado para
-ser desligado** (redundante e não decodificável). O listener UDP/514 do Wazuh continua
+Com o novo caminho validado, o **Remote Logging (UDP/514)** do pfSense foi **desligado em
+2026-11-18** (redundante e não decodificável). O listener UDP/514 do Wazuh continua
 configurado, sem uso.
 
 ---
@@ -597,7 +597,7 @@ configurado, sem uso.
 - [x] Teste: `nmap -sS -Pn 10.0.20.1` da Kali gera alertas ET SCAN na ATT ([cenário 01](cenarios/01-nmap-recon.md)) + snapshot `suricata-ids`
 - [x] `eve.json` → Wazuh via pacote syslog-ng (TCP/514, JSON puro): alertas do cenário 01 no Wazuh (regra 86601) + snapshot `syslog-ng-ok`
 - [x] `filterlog` → Wazuh via syslog-ng (TCP/514, cabeçalho com data e hostname): 87702 validada (seção 2.7.7)
-- [ ] Remote Logging UDP/514 desligado no pfSense
+- [x] Remote Logging UDP/514 desligado no pfSense (2026-11-18)
 - [ ] Revalidar o `eve.json` com tráfego da Kali depois das paradas do syslog-ng (86601)
 - [ ] Regra local para ver bloqueios individuais (87701 é `no_log`)
 - [ ] Teste contra o DVWA (`10.0.20.10`) depois de subir o Ubuntu e aplicar as regras da 2.6
