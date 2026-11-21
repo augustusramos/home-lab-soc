@@ -227,7 +227,8 @@ $vbox = "C:\Program Files\Oracle\VirtualBox\VBoxManage.exe"
 | `suricata-ids` | Suricata IDS em DMZ e ATT, Home Net `lab_home`, teste nmap OK |
 | `pre-syslog-ng` | igual ao anterior + RAM 4 GB; **VM desligada** — antes do pacote syslog-ng |
 | `syslog-ng-ok` | syslog-ng enviando o `eve.json` ao Wazuh (TCP/514), validado; **VM desligada** |
-| `fw-fase4` | regras de firewall da seção 2.6 aplicadas e validadas; **VM desligada** (estado atual) |
+| `fw-fase4` | regras de firewall da seção 2.6 aplicadas e validadas; **VM desligada** |
+| `syslog-ng-filterlog` | + `filterlog` ao Wazuh (seção 2.7.7), Remote Logging UDP desligado, regra ATT DNS sem log (2.6.2); `eve.json` revalidado; **VM desligada** (estado atual, 2026-11-21) |
 
 Kali: `kali-original` — estado anterior ao lab (16 GB RAM, NIC NAT), antes de ir para a `lab-att`.
 
@@ -238,7 +239,8 @@ Kali: `kali-original` — estado anterior ao lab (16 GB RAM, NIC NAT), antes de 
 
 ## 2.6 Regras de firewall (Firewall → Rules)
 
-Estado final validado neste lab (Fase 4). Snapshot: `fw-fase4`.
+Estado final validado neste lab (Fase 4). Snapshot: `fw-fase4`; com a regra ATT 4 (DNS sem
+log): `syslog-ng-filterlog`.
 
 **Lógica:** os ataques da Kali **cruzam o pfSense** (e o Suricata), os agentes chegam ao
 Wazuh, e nada mais sai de cada segmento. Regras avaliadas **de cima para baixo**, na
@@ -267,8 +269,17 @@ Suricata já registra o tráfego (e um scan geraria milhares de linhas).
 | 1 | pass | any | ATT net → `DVWA` | any | — | ataques web/SSH (cenários 01–03) |
 | 2 | pass | any | ATT net → `WIN` | any | — | ataques ao Windows |
 | 3 | **block** | any | ATT net → `WAZUH` | any | ✅ | o atacante não derruba nem polui o SIEM |
-| 4 | **block** | any | ATT net → This Firewall | any | ✅ | sem administração do pfSense (DHCP segue liberado pelas regras automáticas) |
-| 5 | **block** | any | ATT net → any | any | ✅ | sem internet |
+| 4 | **block** | TCP/UDP | ATT net → This Firewall | `53` | **—** | DNS da Kali (recebe o pfSense como DNS pelo DHCP): bloqueado **sem log** — ver nota abaixo |
+| 5 | **block** | any | ATT net → This Firewall | any | ✅ | sem administração do pfSense (DHCP segue liberado pelas regras automáticas) |
+| 6 | **block** | any | ATT net → any | any | ✅ | sem internet |
+
+> **Por que a regra 4 (2026-11-21):** com só o block geral para o firewall, a Kali repetia
+> consultas DNS a `10.0.30.1:53` a cada ~5 s; cada uma virava uma linha de `filterlog` e,
+> no Wazuh, uma **87702 nível 10** ("Multiple pfSense firewall blocks…") **a cada boot** da
+> Kali (11:49:39 e 11:54:13 UTC) — alerta sem ataque. A regra 4 mantém o bloqueio e só
+> tira o log. Validado: captura da TCP/514 no Wazuh durante um reboot completo da Kali
+> (11:56–12:00 UTC) → **0** linhas `10.0.30.100 → 10.0.30.1:53`, nenhuma 87702 nova. Um
+> scan nas outras portas do firewall continua logado pela regra 5.
 
 **DMZ** (origem: DVWA)
 
@@ -571,8 +582,15 @@ início.
 
 Nos dois casos os eventos ficam nos arquivos do pfSense e o syslog-ng retoma da posição
 salva — mas **não houve tráfego nas interfaces do Suricata** desde então para provar que o
-`eve.json` voltou a chegar (a conexão dele segue ESTABLISHED, com 0 bytes). Validação
-pendente: tráfego da Kali na ATT (ex.: `sudo nmap -sS -Pn -p 1433,3306 10.0.20.1`) → 86601.
+`eve.json` voltou a chegar (a conexão dele segue ESTABLISHED, com 0 bytes).
+
+**Revalidado em 2026-11-21:** `sudo nmap -sS -Pn -p 1433,3306 10.0.20.1` da Kali (08:50
+local) → **6 alertas 86601** no Wazuh (11:50:39–11:50:50 UTC, `em3`, ET SCAN MSSQL 1433 e
+mySQL 3306, 3 rodadas por porta) e a conexão do `eve.json` saiu de 0 para ~37 KB. Os
+bloqueios do scan (regra ATT → This Firewall, já que `10.0.20.1` é do pfSense) foram ~6,
+abaixo do limiar da 87702 (18 em 45 s) — esperado não haver 87702. Depois do snapshot
+`syslog-ng-filterlog` (shutdown ACPI e boot), o syslog-ng **subiu sozinho** e as duas
+conexões voltaram.
 
 Com o novo caminho validado, o **Remote Logging (UDP/514)** do pfSense foi **desligado em
 2026-11-18** (redundante e não decodificável). O listener UDP/514 do Wazuh continua
@@ -598,7 +616,8 @@ configurado, sem uso.
 - [x] `eve.json` → Wazuh via pacote syslog-ng (TCP/514, JSON puro): alertas do cenário 01 no Wazuh (regra 86601) + snapshot `syslog-ng-ok`
 - [x] `filterlog` → Wazuh via syslog-ng (TCP/514, cabeçalho com data e hostname): 87702 validada (seção 2.7.7)
 - [x] Remote Logging UDP/514 desligado no pfSense (2026-11-18)
-- [ ] Revalidar o `eve.json` com tráfego da Kali depois das paradas do syslog-ng (86601)
+- [x] Revalidar o `eve.json` com tráfego da Kali depois das paradas do syslog-ng (86601, 2026-11-21)
+- [x] Regra ATT DNS sem log (87702 falsa no boot da Kali) + snapshot `syslog-ng-filterlog`
 - [ ] Regra local para ver bloqueios individuais (87701 é `no_log`)
 - [ ] Teste contra o DVWA (`10.0.20.10`) depois de subir o Ubuntu e aplicar as regras da 2.6
 
