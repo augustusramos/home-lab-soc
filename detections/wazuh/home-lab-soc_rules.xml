@@ -1,0 +1,96 @@
+<!--
+  Home Lab SOC: regras locais do Wazuh 4.14.9
+  Destino no manager: /var/ossec/etc/rules/home-lab-soc_rules.xml (carregado depois do
+  ruleset padrão, por isso o overwrite da 87701 funciona). IDs locais: 100100-100299.
+-->
+
+<!-- ===================================================================== -->
+<!-- 1. Falso positivo: __PSScriptPolicyTest_* (Sysmon evento 11)            -->
+<!-- ===================================================================== -->
+<!--
+  O PowerShell grava e apaga um arquivo __PSScriptPolicyTest_<8>.<3>.ps1 (ou .psm1) para
+  testar a política de execução (AppLocker/WDAC) sempre que inicia. Isso disparava:
+    92205 (nível 9)  em C:\Windows\SystemTemp\  (powershell.exe SysWOW64, como SYSTEM)
+    92213 (nível 15) em C:\Users\<u>\AppData\Local\Temp\  (powershell.exe System32)
+  A exceção é restrita: imagem = powershell.exe legítimo E caminho exato E nome no formato
+  aleatório do PowerShell. O mesmo nome em outra pasta, ou criado por outro processo,
+  continua alertando. Os campos do eventchannel chegam com barras duplicadas, por isso
+  \\\\ casa com uma barra do Windows.
+-->
+<group name="local,windows,sysmon,">
+
+  <rule id="100100" level="0">
+    <if_sid>92205, 92213</if_sid>
+    <field name="win.eventdata.image" type="pcre2">(?i)^C:\\\\Windows\\\\(System32|SysWOW64)\\\\WindowsPowerShell\\\\v1\.0\\\\powershell\.exe$</field>
+    <field name="win.eventdata.targetFilename" type="pcre2">(?i)^C:\\\\(Windows\\\\SystemTemp|Users\\\\[^\\]+\\\\AppData\\\\Local\\\\Temp)\\\\__PSScriptPolicyTest_[a-z0-9]{8}\.[a-z0-9]{3}\.psm?1$</field>
+    <description>Exceção: teste de política de execução do PowerShell (__PSScriptPolicyTest_*), arquivo legítimo</description>
+  </rule>
+
+</group>
+
+<!-- ===================================================================== -->
+<!-- 2. Bloqueios individuais do pfSense visíveis (87701 sem no_log)         -->
+<!-- ===================================================================== -->
+<!--
+  A 87701 original é nível 5 com no_log: os bloqueios são contados (87702) mas nunca
+  aparecem no SIEM. Overwrite do MESMO id (e não uma regra filha) porque a 87702 usa
+  if_matched_sid 87701: uma filha viraria o match final e a 87702 pararia de contar.
+  Nível 3, para não poluir o painel. Bloqueios sem log no pfSense (ex.: DNS da ATT,
+  seção 2.6.2) não chegam aqui.
+-->
+<!--
+  Wrapper com o MESMO nome do arquivo original (0540-pfsense_rules.xml): o alerta herda
+  os grupos do wrapper. Com "local,pfsense," a 87701 saía com o grupo extra "local".
+-->
+<group name="pfsense,">
+
+  <rule id="87701" level="3" overwrite="yes">
+    <if_sid>87700</if_sid>
+    <action>block</action>
+    <description>pfSense: bloqueio $(srcip) -> $(dstip):$(dstport) ($(protocol))</description>
+    <group>firewall_block,pci_dss_1.4,gpg13_4.12,hipaa_164.312.a.1,nist_800_53_SC.7,tsc_CC6.7,tsc_CC6.8,</group>
+  </rule>
+
+</group>
+
+<!-- ===================================================================== -->
+<!-- 3. Correlação: port scan detectado pelo Suricata                       -->
+<!-- ===================================================================== -->
+<!--
+  100200: alertas "ET SCAN *" (filha da 86601, mesmo nível 3 e mesma descrição): só
+          separa as assinaturas de scan para a correlação contar.
+  100201: port scan = 3+ assinaturas ET SCAN DISTINTAS, mesma origem e mesmo destino,
+          em 10 s -> nível 10. A interface não entra na conta.
+          Por que frequency="4" e não "3": o different_field do Wazuh compara cada evento
+          guardado só com o evento ATUAL, não entre si. Com "3", a sequência A(em3),
+          A(em2), B já dispararia (2 SIDs só). No pfSense cada SID chega no máximo 2x
+          (mesmo pacote na ATT e na DMZ, ou SYN + retransmissão); com "4" são precisos 3
+          eventos anteriores com SID diferente do atual -> garantidos 3+ SIDs distintos.
+          Testado no logtest: A,A,B e A,A,B,B não disparam; A,A,B,C dispara.
+          Custo: 3 SIDs vistos 1x cada (A,B,C) não disparam — não ocorre no lab, onde
+          todo alerta aparece em dobro. Cenário 01 contra o DVWA: dispara no 4º alerta.
+-->
+<group name="local,suricata,ids,">
+
+  <rule id="100200" level="3">
+    <if_sid>86601</if_sid>
+    <field name="alert.signature">^ET SCAN </field>
+    <description>Suricata: Alert - $(alert.signature)</description>
+    <options>no_full_log</options>
+    <group>scan,</group>
+  </rule>
+
+  <rule id="100201" level="10" frequency="4" timeframe="10" ignore="60">
+    <if_matched_sid>100200</if_matched_sid>
+    <same_field>src_ip</same_field>
+    <same_field>dest_ip</same_field>
+    <different_field>alert.signature_id</different_field>
+    <description>Suricata: port scan de $(src_ip) contra $(dest_ip) (3+ assinaturas ET SCAN distintas em 10 s)</description>
+    <options>no_full_log</options>
+    <mitre>
+      <id>T1046</id>
+    </mitre>
+    <group>scan,attack,</group>
+  </rule>
+
+</group>

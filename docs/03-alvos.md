@@ -247,7 +247,7 @@ a VM.
 - [x] `filterlog` do pfSense → Wazuh — via **syslog-ng/TCP** (o Remote Logging UDP chega sem hostname); 87701 é `no_log`, validado pela **87702** ([Fase 2, 2.7.7](01-pfsense-manual.md))
 - [x] Testes de firewall a partir da Kali (ATT → DVWA, ATT → Wazuh, ATT → internet) — 01-pfsense-manual.md seção 2.6.3, 2026-11-21
 - [x] Etapa 3: `windows` — senha trocada antes da telemetria, Sysmon + agente, NAT cortada, snapshot `windows-isolado`
-- [ ] Regra de exceção para o falso positivo `__PSScriptPolicyTest_*` (92205/92213)
+- [x] Regra de exceção para o falso positivo `__PSScriptPolicyTest_*` (92205/92213) — regra 100100, [Fase 3, 3.7](02-wazuh.md)
 - [ ] Investigar o desligamento intermitente das VMs Ubuntu (console serial)
 - [ ] Snapshots de todas as VMs desligadas
 - [x] Repetir o cenário 01 contra o DVWA (2026-11-23, [seção 6](cenarios/01-nmap-recon.md#6-repetição-contra-o-dvwa-2026-11-23))

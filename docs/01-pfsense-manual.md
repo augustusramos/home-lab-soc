@@ -575,7 +575,7 @@ programa no mesmo formato (ex.: `dhcpd`) → No decoder matched.
 > não é do tipo firewall. Bloqueios isolados são processados e descartados em silêncio; o
 > que vira alerta é a **87702** (≥ 18 bloqueios da mesma origem em 45 s). O `wazuh-logtest`
 > mostra "Alert to be generated" para a 87701 porque **ignora o `no_log`**. Ver bloqueios
-> individuais no SIEM exigiria uma regra local derivada da 87701 (pendência).
+> individuais no SIEM exigiu um **overwrite da 87701** (nível 3, sem `no_log`) — feito em 2026-11-23, [Fase 3, seção 3.7](02-wazuh.md).
 
 **Histórico (decidido: aceitar a rajada) — ela não aconteceu.** O `filter.log` tinha **2.545
 linhas** (desde 4/11 16:45, rotação por tamanho), mas a conexão do `filterlog` recebeu só
@@ -629,7 +629,7 @@ configurado, sem uso.
 - [x] Remote Logging UDP/514 desligado no pfSense (2026-11-18)
 - [x] Revalidar o `eve.json` com tráfego da Kali depois das paradas do syslog-ng (86601, 2026-11-21)
 - [x] Regra ATT DNS sem log (87702 falsa no boot da Kali) + snapshot `syslog-ng-filterlog`
-- [ ] Regra local para ver bloqueios individuais (87701 é `no_log`)
+- [x] Regra local para ver bloqueios individuais: overwrite da 87701 nível 3 (2026-11-23, [Fase 3, 3.7](02-wazuh.md))
 - [x] Testes de firewall com a Kali e o DVWA no ar (2.6.3, 2026-11-21)
 - [x] Teste contra o DVWA (`10.0.20.10`) depois de subir o Ubuntu e aplicar as regras da 2.6 ([cenário 01, seção 6](cenarios/01-nmap-recon.md#6-repetição-contra-o-dvwa-2026-11-23))
 

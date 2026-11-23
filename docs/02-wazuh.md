@@ -386,6 +386,80 @@ use` (a única ocorrência do dia é a das 12:36:28); cada stop levou ~30 s (o
 - `KillMode=process` + um processo lento para sair = órfão segurando a porta. Num
   serviço com vários processos, preferir `control-group`.
 
+## 3.7 Regras locais (`detections/wazuh/home-lab-soc_rules.xml`) — 2026-11-23
+
+Arquivo versionado, copiado para `/var/ossec/etc/rules/home-lab-soc_rules.xml` (dono
+`wazuh:wazuh`, `660`). O `rule_dir etc/rules` é carregado **depois** do ruleset padrão, o
+que permite o `overwrite`. IDs locais: 100100–100299.
+
+| Regra | O quê | Nível |
+|---|---|---|
+| **100100** | Exceção ao falso positivo `__PSScriptPolicyTest_<8>.<3>.ps1/.psm1` (filha de 92205/92213): só com `powershell.exe` legítimo (System32/SysWOW64) **e** em `C:\Windows\SystemTemp\` ou `C:\Users\<u>\AppData\Local\Temp\` **e** no formato aleatório do nome | 0 |
+| **87701** (overwrite) | Bloqueio individual do pfSense visível: mesmo `if_sid`/`action`/grupos/compliance do original, **sem `no_log`**, nível 5 → **3**, descrição com origem/destino | 3 |
+| **100200** | Alertas `ET SCAN *` do Suricata (filha da 86601, mesma descrição) | 3 |
+| **100201** | Port scan: 3+ SIDs ET SCAN distintos, mesma origem e destino, em 10 s (`frequency="4"`, `ignore="60"`), MITRE T1046 | **10** |
+
+**Decisões de desenho:**
+- **87701 por overwrite, não por regra filha:** a 87702 usa `if_matched_sid 87701`; uma
+  filha viraria o match final e a 87702 pararia de contar. O wrapper precisa ter o
+  **mesmo nome** do arquivo original (`<group name="pfsense,">`): o alerta herda os grupos
+  do wrapper — com `local,pfsense,` a 87701 saiu com o grupo extra `local` (corrigido e
+  revalidado).
+- **`frequency="4"` na 100201:** o `different_field` compara cada evento guardado só com o
+  **atual**, não entre si. Com `"3"`, A(em3), A(em2), B já disparava (2 SIDs). Como no
+  pfSense cada SID chega no máximo 2× (ATT + DMZ, ou SYN + retransmissão), `"4"` garante
+  3+ SIDs distintos. Custo: 3 SIDs vistos 1× cada não disparam (não ocorre no lab).
+- **Efeito no dashboard:** os alertas ET SCAN passam a ter `rule.id: 100200`, não 86601
+  (consultas por `rule.groups: suricata` continuam pegando tudo).
+
+### 3.7.1 Testes
+
+**`/logtest` (socket `/var/ossec/queue/sockets/logtest`, antes do restart).** Uma sessão
+nova do logtest relê as regras do disco — dá para testar o arquivo **antes** do restart (o
+`analysisd` em produção só o carrega no restart). Também `wazuh-analysisd -t` → exit 0.
+
+| Teste | Resultado |
+|---|---|
+| Linha real do `filterlog` 18× na mesma sessão | 1–17 → **87701 nível 3**; 18 → **87702** (contagem intacta) ✅ |
+| 10 alertas reais do cenário 01 (DVWA) | 100200 × 3, **100201 no 4º** ✅ |
+| Mesmo SID 6×; 3 SIDs para 3 destinos; A,A,B; A,A,B,B | sem 100201 ✅ |
+| A,A,B,C | 100201 ✅ |
+| Alerta `ET POLICY` | continua 86601 ✅ |
+
+**Limitações do logtest encontradas:**
+- **Não decodifica eventos do Windows:** o `windows_eventchannel` é um decoder interno
+  aplicado só a mensagens vindas do agente; com qualquer `log_format` (inclusive o XML
+  original no campo `Event`) sai `decoder: json`, sem regra. A 100100 foi validada
+  testando os dois regex contra os **18/18** eventos reais de 2026-11-11 (todos casam) e 8
+  negativos (outro processo chamado `powershell.exe`, `powershell_ise.exe`, nome fora do
+  formato, `.exe`, Downloads, subpasta do Temp, `.ps1.exe`, `update.exe` — todos alertam),
+  e depois ao vivo.
+- **Não aplica `ignore`** (a 100201 disparou 2× no mesmo scan) nem prova o `timeframe`.
+- **Ignora `no_log`** (já sabido) — a remoção dele só se prova ao vivo.
+
+**Ao vivo (restart às 19:16 e 19:26 UTC; validação de API OK nos dois).**
+
+| Teste | Resultado |
+|---|---|
+| Kali `nc -znv -w3 10.0.10.10 1514` (16:33 local) | **3× 87701 nível 3** `pfSense: bloqueio 10.0.30.100 -> 10.0.10.10:1514 (tcp)`, grupos `pfsense,firewall_block` (iguais ao original) ✅ |
+| Kali `sudo nmap -sS -Pn 10.0.20.10` (16:33) | **9× 100200** + **exatamente 1× 100201 nível 10** (no 4º alerta) — o `ignore="60"` funciona ao vivo ✅ |
+| Boot do Windows + 3 PowerShell via `guestcontrol` | o Sysmon registrou **30** eventos 11 de `__PSScriptPolicyTest_*` (SystemTemp e AppData\Temp, `.ps1` e `.psm1`) → **0 alertas** ✅ |
+| PowerShell cria `%TEMP%\update.exe` | **92213 nível 15** continua disparando ✅ |
+
+### 3.7.2 Ruído da 87701 com o lab parado
+
+Medição de 60 min (2026-11-23, 19:57–20:57 UTC) com pfSense, Wazuh e Windows ligados, Kali e DVWA desligados e nenhum teste rodando:
+
+| Regra | Alertas em 60 min |
+|---|---|
+| 87701 (bloqueio individual, nível 3) | **0** |
+| 87702 (muitos bloqueios da mesma origem) | 0 |
+| 100201 (port scan) | 0 |
+
+Para confirmar que o zero não é falha de coleta: as duas conexões TCP do syslog-ng (pfSense → 10.0.10.10:514) estavam estabelecidas, e o manager processou 98 alertas do Windows na mesma janela. O último 87701 antes da medição foi às 19:52 UTC, dos testes.
+
+**Leitura:** com o lab parado, o overwrite não gera ruído. Os bloqueios com log acontecem nas regras da ATT e da DMZ, e essas redes só têm tráfego com a Kali ou o DVWA ligados. A LAN libera o tráfego, e o DNS da ATT foi bloqueado sem log (seção 2.6.2 da Fase 2). Esta medição **não** cobre o DVWA e a Kali ligados e ociosos, que é o próximo ponto a medir se o painel ficar poluído.
+
 ---
 
 ## ✅ Checklist da Fase 3
@@ -402,6 +476,8 @@ use` (a única ocorrência do dia é a das 12:36:28); cada stop levou ~30 s (o
 - [x] Agentes `dvwa` e `windows` registrados (Fase 4)
 - [x] Prevenção contra `.pid` velhos após desligamento abrupto (incidente 3.6)
 - [x] `KillMode=control-group`: `restart` sem API órfã (incidente 3.6.1)
+- [x] Regras locais: exceção `__PSScriptPolicyTest_*`, 87701 visível (nível 3), correlação de port scan (seção 3.7)
+- [ ] Deploy de `detections/wazuh/*.xml` pelo provisionamento (hoje copiado à mão)
 
 Próximo: **integração Suricata → Wazuh**, depois **Fase 4** (alvos + regras de firewall
 da seção 2.6).
