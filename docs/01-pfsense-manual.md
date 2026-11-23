@@ -631,6 +631,6 @@ configurado, sem uso.
 - [x] Regra ATT DNS sem log (87702 falsa no boot da Kali) + snapshot `syslog-ng-filterlog`
 - [ ] Regra local para ver bloqueios individuais (87701 é `no_log`)
 - [x] Testes de firewall com a Kali e o DVWA no ar (2.6.3, 2026-11-21)
-- [ ] Teste contra o DVWA (`10.0.20.10`) depois de subir o Ubuntu e aplicar as regras da 2.6
+- [x] Teste contra o DVWA (`10.0.20.10`) depois de subir o Ubuntu e aplicar as regras da 2.6 ([cenário 01, seção 6](cenarios/01-nmap-recon.md#6-repetição-contra-o-dvwa-2026-11-23))
 
 Próximo: **Fase 3 — Wazuh** (Vagrant + provisionamento all-in-one).

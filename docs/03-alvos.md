@@ -250,4 +250,4 @@ a VM.
 - [ ] Regra de exceção para o falso positivo `__PSScriptPolicyTest_*` (92205/92213)
 - [ ] Investigar o desligamento intermitente das VMs Ubuntu (console serial)
 - [ ] Snapshots de todas as VMs desligadas
-- [ ] Repetir o cenário 01 contra o DVWA
+- [x] Repetir o cenário 01 contra o DVWA (2026-11-23, [seção 6](cenarios/01-nmap-recon.md#6-repetição-contra-o-dvwa-2026-11-23))

@@ -10,6 +10,7 @@
 | **Rulesets** | ET Open + Snort GPLv2 Community |
 | **SIEM** | Wazuh 4.14.9 — alertas recebidos via syslog-ng (TCP/514), regra **86601** |
 | **Resultado** | ✅ Detectado (parcialmente — ver *Lacunas*) |
+| **Repetição** | 2026-11-23 contra o DVWA (`10.0.20.10`) — [seção 6](#6-repetição-contra-o-dvwa-2026-11-23) |
 
 > Primeiro teste ponta a ponta do sensor de rede. Os alvos reais (DVWA, Windows) ainda
 > não existem; o alvo foi o IP da DMZ no pfSense, só para gerar tráfego ATT → DMZ.
@@ -126,10 +127,85 @@ portas de destino**, não o número de alertas (que vem inflado pelas retransmis
 - **IDS por assinatura tem limites** para comportamento volumétrico — complementar
   com correlação no SIEM.
 
-## 6. Próximos passos
+## 6. Repetição contra o DVWA (2026-11-23)
 
-- Repetir contra o **DVWA (`10.0.20.10`)** depois de subir o Ubuntu e aplicar as
-  regras da seção 2.6 (tráfego passando de fato pela DMZ → alertas nas duas interfaces).
+Mesmo comando, alvo real e regras da seção 2.6 aplicadas (ATT → `DVWA` liberado):
+
+```bash
+sudo nmap -sS -Pn 10.0.20.10 -oN ~/cenario01-dvwa.txt
+```
+
+| Campo | Valor |
+|---|---|
+| **Quando** | 2026-11-23 11:13 local (14:13 UTC) |
+| **Estado do lab** | pfSense snapshot `syslog-ng-filterlog`; Wazuh 4.14.9; DVWA com agente `dvwa` (001) Active |
+| **Relógios** | DVWA × Kali: ~2 s (header `Date` × `date -u`); Wazuh × pfSense: ~1 s (ver abaixo) |
+
+**Saída do nmap:** `22/tcp open ssh`, `80/tcp open http`, **998 closed (reset)**, em
+**4,71 s**.
+
+### 6.1 Detecção no Wazuh — 10 alertas 86601, nenhum 87702
+
+| GID:SID | Mensagem | Porta | `em3` (ATT) | `em2` (DMZ) |
+|---|---|---|---|---|
+| 1:2010937 | ET SCAN Suspicious inbound to mySQL port 3306 | 3306 | 1 | 1 |
+| 1:2010935 | ET SCAN Suspicious inbound to MSSQL port 1433 | 1433 | 1 | 1 |
+| 1:2010939 | ET SCAN Suspicious inbound to PostgreSQL port 5432 | 5432 | 1 | 1 |
+| 1:2010936 | ET SCAN Suspicious inbound to Oracle SQL port 1521 | 1521 | 1 | 1 |
+| 1:2002910 | ET SCAN Potential VNC Scan 5800-5820 | 5802 | 1 | 1 |
+
+- Todos `10.0.30.100:45363 → 10.0.20.10`, regra **86601 nível 3**, `location: 10.0.10.1`;
+  eventos do pfSense entre **11:13:49.63 e 11:13:49.76** (-03:00) — ~130 ms.
+- **87702: nenhuma.** O tráfego ATT → DVWA casa com uma regra *pass* (sem log) — não há
+  bloqueio a contar.
+- **Agente do DVWA: nenhum alerta.** Esperado para um SYN scan: nas portas fechadas o
+  kernel responde RST e nas abertas o handshake não se completa, então nem o `sshd` nem
+  o Apache registram nada — não há log de host para o agente ler.
+- **Relógio:** o Wazuh registrou o primeiro alerta às 14:13:48.54 UTC, ~1,1 s **antes** do
+  timestamp do próprio evento no pfSense (14:13:49.63 UTC). O host — e com ele o Wazuh —
+  voltou a atrasar ~1 s desde o acerto manual de 21/11 (sincronização automática do host
+  pendente, [Fase 0, seção 0.4](../00-setup-host.md#04-relógio-do-lab-achado-de-2026-11-21)).
+
+### 6.2 Comparação com o scan contra o pfSense
+
+| | Contra o pfSense (`10.0.20.1`, 2026-11-04) | Contra o DVWA (`10.0.20.10`, 2026-11-23) |
+|---|---|---|
+| Firewall | sem regras de pass na ATT → tudo descartado | regra ATT → `DVWA` *pass* |
+| Resultado do nmap | 1000 `filtered` | 2 `open` (22, 80), 998 `closed` (RST) |
+| Duração | ~2 min 18 s | **4,71 s** |
+| Interfaces do Suricata | só **ATT** (`em3`) | **ATT e DMZ** (`em3` + `em2`) |
+| Alertas | 10 = 5 SIDs × **2 retransmissões** | 10 = 5 SIDs × **2 interfaces** |
+| Portas VNC | 5800 e 5811 | 5802 |
+| Origem | portas 43307/43309 (retransmissões) | uma porta só, 45363 |
+| No SIEM | 10 × 86601 | 10 × 86601, nenhuma 87702, nada do agente |
+
+**Leitura:**
+- **Mesmos 10 alertas, por motivos diferentes.** Contra o pfSense, cada porta sensível
+  gerou 2 alertas porque o nmap **retransmitiu** o SYN sem resposta. Contra o DVWA as
+  portas responderam (SYN/ACK ou RST), não houve retransmissão — mas o pacote cruzou o
+  pfSense e o Suricata o viu **duas vezes**, na entrada (ATT) e na saída (DMZ). A
+  contagem de alertas não mede o scan; quem deduplica é o `flow` (mesma origem, destino
+  e portas) ou a assinatura + destino, ignorando a interface.
+- **Mais rápido = mais difícil de ver por janela de tempo.** Com respostas, o nmap não
+  espera timeouts: 1000 portas em 4,7 s, e os 10 alertas em ~130 ms. Uma regra de
+  correlação precisa disparar bem dentro dessa janela.
+- **O scan bem-sucedido é o mais perigoso e o menos visível.** Agora o atacante sabe
+  que 22 e 80 estão abertas, mas nada no SIEM diz isso: as 6 portas alertadas estavam
+  fechadas, as portas abertas não geraram alerta, e o host não registrou nada.
+- **As lacunas da seção 4 continuam:** só portas "sensíveis" alertam; um scan com
+  `-p 1-1000` evitaria todas as 5 assinaturas.
+
+**Triagem (como analista):** mesma origem ATT, mesmo destino, 5 serviços em < 1 s →
+varredura (T1046) contra um ativo **real** da DMZ que expõe SSH e HTTP. Diferente do
+teste de 04/11, aqui há **superfície confirmada**: o próximo passo esperado do
+atacante é força bruta no SSH ou ataque web (cenários 02 e 03) — priorizar a correlação
+com eventos posteriores da mesma origem.
+
+## 7. Próximos passos
+
+- ~~Repetir contra o **DVWA (`10.0.20.10`)**~~ — feito (seção 6).
+- Deduplicar alertas do Suricata por `flow` ou SID + destino na regra de correlação
+  (o mesmo pacote gera um alerta por interface).
 - Variações: `-sT`, `-sV`, `-T1` (lento), `-p-` — quais o Suricata pega?
 - ~~Enviar o `eve.json` ao Wazuh~~ — feito (seção 2.1).
 - Escrever a regra de correlação de port scan em `detections/wazuh/` (vários alertas
@@ -143,3 +219,6 @@ portas de destino**, não o número de alertas (que vem inflado pelas retransmis
 3. *Services → Suricata → Alerts* → interface ATT.
 4. Wazuh (`https://127.0.0.1:8443`) → *Threat Hunting* → `rule.groups: suricata`
    (pfSense no snapshot `syslog-ng-ok`).
+5. Repetição (seção 6): pfSense no snapshot `syslog-ng-filterlog`, `vagrant up dvwa
+   --no-provision` (o timeout de SSH do Vagrant é esperado — a NAT do DVWA fica cortada)
+   → `sudo nmap -sS -Pn 10.0.20.10`.
