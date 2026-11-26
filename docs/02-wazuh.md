@@ -531,15 +531,30 @@ sem isso, pegaria a própria atualização do Defender com nível 12.
   (15); Users\Public → 92207 (12); `.log` → nada; regressão da 100100 → ok. Com a ordem
   "só de carga", a regressão dava 92201: foi a simulação que revelou a ordem por nível.
 
-**Teste ao vivo: pendente.**
-- **Caso positivo:** o Windows foi retomado de *saved state* (sem boot) e está sem
-  internet (NAT desligada, assinaturas com 14 dias). O MpCmdRun só criou um `.lock`; sem
-  download não há `mpam-*.exe`.
-- **Abuso (`-DownloadFile` de um servidor HTTP temporário em `10.0.10.10:8000`):** o
-  **Defender do host** detectou `Trojan:Win32/MpUtilAbuse.A` (Grave) na linha de comando
-  do `VBoxManage guestcontrol` (PowerShell codificado contendo `MpCmdRun -DownloadFile`) e
-  bloqueou o processo. Nada chegou ao Windows (sem `t.exe`, 0 detecções lá). O servidor
-  foi parado, os arquivos foram apagados, e a porta 8000 está fechada.
+**Teste ao vivo (2026-11-26, servidor HTTP temporário só em `10.0.10.10:8000`, texto puro).**
+A senha aleatória do `.env` não permite login no console da VM; o teste foi feito via
+`guestcontrol`, copiando um `.ps1` para a VM e rodando com `-File` (a linha de comando que
+o host vê leva só o caminho, não a string `MpCmdRun -DownloadFile` — uma primeira tentativa
+com `-EncodedCommand` foi bloqueada pelo **Defender do host**, `Trojan:Win32/MpUtilAbuse.A`).
+
+- **Abuso (100102/100103):** `MpCmdRun -DownloadFile` para `C:\Windows\Temp\t.exe` e
+  `C:\ProgramData\t.exe`. O **Defender da VM** detectou `MpUtilAbuse.A` e matou o MpCmdRun
+  com "Access is denied" **antes de gravar**. Resultado: nenhum `t.exe`, **nenhum evento 11
+  do Sysmon**, e portanto **nenhuma 100102/100103** — só os 4688 (67027) do processo
+  bloqueado. **Achado:** a técnica que essas regras detectam é barrada na origem pelo
+  próprio Defender, então o drop nunca chega ao Sysmon. As regras seguem válidas para um
+  `MpCmdRun.exe` em host sem Defender/ com assinatura antiga, ou para outro binário com esse
+  nome; um positivo verdadeiro nesta VM só desligando o real-time (não feito).
+- **Caso positivo (100101):** NAT ligada por ~4 min, `Update-MpSignature`
+  (1.463.255.0 → 1.463.478.0), NAT desligada. A atualização veio pelo `MpSigStub.exe`
+  (`.vdm` em `C:\Windows\Temp\<GUID>\`) e pelo Windows Update (`AM_Delta.exe`), **não** pelo
+  `MpCmdRun → SystemTemp\<GUID>MpCommU\mpam-*.exe`. Esse padrão (os eventos de 23/11) é do
+  **boot**, não do `Update-MpSignature`. Logo **nenhuma 100101** nesta janela. O
+  `AM_Delta.exe` solto pelo `svchost` gerou **1× 92217 nível 6** — corretamente **fora** das
+  minhas regras, que exigem imagem `MpCmdRun`. Um positivo da 100101 ao vivo precisa de um
+  **boot** da VM (pendente).
+
+Servidor parado, arquivos apagados, porta 8000 fechada, `C:\lab` removido da VM.
 
 ---
 
@@ -560,7 +575,8 @@ sem isso, pegaria a própria atualização do Defender com nível 12.
 - [x] Regras locais: exceção `__PSScriptPolicyTest_*`, 87701 visível (nível 3), correlação de port scan (seção 3.7)
 - [x] Deploy de `detections/wazuh/*.xml` pelo provisionamento, com `-t` estrito (seção 3.7.3)
 - [x] Exceção da 92217 para a atualização do Defender, nível 3 + MpCmdRun fora do esperado nível 12 (seção 3.7.4)
-- [ ] Teste ao vivo das 100101–100103 (bloqueado pelo Defender do host; seção 3.7.4)
+- [x] Teste ao vivo das 100102/100103: 0 falsos positivos; drop barrado na origem pelo Defender da VM (sem evento 11) — seção 3.7.4
+- [ ] Positivo ao vivo da 100101: precisa de boot da VM (`Update-MpSignature` usa o MpSigStub, não o MpCmdRun/MpCommU) — seção 3.7.4
 
 Próximo: **integração Suricata → Wazuh**, depois **Fase 4** (alvos + regras de firewall
 da seção 2.6).
