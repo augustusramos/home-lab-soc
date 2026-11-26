@@ -26,6 +26,66 @@
     <description>Exceção: teste de política de execução do PowerShell (__PSScriptPolicyTest_*), arquivo legítimo</description>
   </rule>
 
+  <!--
+    Atualização de assinaturas do Microsoft Defender (achado de 2026-11-26).
+    O MsMpEng.exe inicia "MpCmdRun.exe SignaturesUpdateService -ScheduleJob -HttpDownload",
+    que grava o pacote de definições e o atualizador numa pasta temporária com GUID:
+      C:\Windows\SystemTemp\<GUID>MpCommU\mpam-<8 hex>.exe
+      C:\Windows\SystemTemp\<GUID>MpCommU\UpdatePlatform.exe
+    Isso dispara a 92217 (nível 6: qualquer executável em qualquer subpasta de C:\Windows).
+
+    O MpCmdRun.exe é um LOLBin: "MpCmdRun -DownloadFile -url <url> -path <arquivo>" baixa um
+    arquivo qualquer (T1105). Por isso:
+      100101 (nível 3, não 0) só cobre o caso exato: MpCmdRun.exe do Platform do Defender,
+             como SYSTEM, gravando mpam-<hex>.exe ou UpdatePlatform.exe na pasta <GUID>MpCommU.
+      100102 (nível 12) MpCmdRun gravando executável em QUALQUER outro lugar de C:\Windows.
+      100103 (nível 12) MpCmdRun gravando executável fora de C:\Windows, onde nenhuma regra
+             922xx alertava (ex.: C:\ProgramData, Downloads).
+    Fora das três, a 92217 continua em nível 6: mesmo caminho esperado, mas outro usuário
+    ou um MpCmdRun.exe copiado para outra pasta.
+    Ordem: entre irmãs, o Wazuh testa primeiro as de NÍVEL MAIOR (e, no mesmo nível, a
+    ordem de carga). Visto ao vivo em 2026-11-23: o __PSScriptPolicyTest_ em AppData\Temp
+    caiu na 92213 (15), e não na 92200 (6), que vem antes no arquivo. Por isso a 100103
+    (12) é testada ANTES da 92217 (6) e precisa excluir C:\Windows\ explicitamente, senão
+    pegaria a própria atualização do Defender. Fora de C:\Windows ela vence a 92200 (6),
+    mas perde para 92213/92214 (15) e 92211/92212 (14); e, no mesmo nível 12, para
+    92206/92207/92215, que são carregadas antes. Todas essas também alertam.
+    As três regras deste bloco se excluem pelos campos, então a ordem entre elas não importa.
+  -->
+  <rule id="100101" level="3">
+    <if_sid>92217</if_sid>
+    <field name="win.eventdata.image" type="pcre2">(?i)^C:\\\\ProgramData\\\\Microsoft\\\\Windows Defender\\\\Platform\\\\[0-9.]+-[0-9]+\\\\MpCmdRun\.exe$</field>
+    <field name="win.eventdata.targetFilename" type="pcre2">(?i)^C:\\\\Windows\\\\SystemTemp\\\\[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}MpCommU\\\\(mpam-[0-9a-f]{8}|UpdatePlatform)\.exe$</field>
+    <field name="win.eventdata.user" type="pcre2">^NT AUTHORITY\\\\SYSTEM$</field>
+    <description>Defender: atualização de assinaturas gravou $(win.eventdata.targetFilename) (esperado)</description>
+    <options>no_full_log</options>
+    <group>defender_update,</group>
+  </rule>
+
+  <rule id="100102" level="12">
+    <if_sid>92217</if_sid>
+    <field name="win.eventdata.image" type="pcre2">(?i)\\\\MpCmdRun\.exe$</field>
+    <field name="win.eventdata.targetFilename" type="pcre2" negate="yes">(?i)^C:\\\\Windows\\\\SystemTemp\\\\[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}MpCommU\\\\(mpam-[0-9a-f]{8}|UpdatePlatform)\.exe$</field>
+    <description>MpCmdRun.exe gravou executável fora da pasta de atualização do Defender: $(win.eventdata.targetFilename) (possível -DownloadFile)</description>
+    <options>no_full_log</options>
+    <mitre>
+      <id>T1105</id>
+    </mitre>
+    <group>attack,</group>
+  </rule>
+
+  <rule id="100103" level="12">
+    <if_group>sysmon_event_11</if_group>
+    <field name="win.eventdata.image" type="pcre2">(?i)\\\\MpCmdRun\.exe$</field>
+    <field name="win.eventdata.targetFilename" type="pcre2">(?i)^(?![c-z]:\\\\Windows\\\\).*\.(exe|com|dll|vbs|js|bat|cmd|pif|wsh|ps1|lnk|msi|vbe)$</field>
+    <description>MpCmdRun.exe gravou executável fora de C:\Windows: $(win.eventdata.targetFilename) (possível -DownloadFile)</description>
+    <options>no_full_log</options>
+    <mitre>
+      <id>T1105</id>
+    </mitre>
+    <group>attack,</group>
+  </rule>
+
 </group>
 
 <!-- ===================================================================== -->

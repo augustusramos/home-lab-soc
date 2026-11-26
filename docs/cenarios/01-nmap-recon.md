@@ -11,6 +11,13 @@
 | **SIEM** | Wazuh 4.14.9 — alertas recebidos via syslog-ng (TCP/514), regra **86601** |
 | **Resultado** | ✅ Detectado (parcialmente — ver *Lacunas*) |
 | **Repetição** | 2026-11-23 contra o DVWA (`10.0.20.10`) — [seção 6](#6-repetição-contra-o-dvwa-2026-11-23) |
+| **Correlação** | desde 2026-11-23: ET SCAN → **100200** (nível 3) e port scan → **100201** (nível 10) — [seção 6.3](#63-depois-das-regras-locais-100200--100201) |
+
+> **IDs das regras.** As seções 2 e 6.1/6.2 registram o estado de quando os testes
+> rodaram: os alertas ET SCAN saíam como **86601**. Com as regras locais da
+> [Fase 3, seção 3.7](../02-wazuh.md), eles passaram a sair como **100200** (filha da
+> 86601), e o scan inteiro gera um **100201**. Para buscar no dashboard, use
+> `rule.id: (86601 or 100200 or 100201)`, ou `rule.groups: suricata`, que pega os três.
 
 > Primeiro teste ponta a ponta do sensor de rede. Os alvos reais (DVWA, Windows) ainda
 > não existem; o alvo foi o IP da DMZ no pfSense, só para gerar tráfego ATT → DMZ.
@@ -201,16 +208,37 @@ teste de 04/11, aqui há **superfície confirmada**: o próximo passo esperado d
 atacante é força bruta no SSH ou ataque web (cenários 02 e 03) — priorizar a correlação
 com eventos posteriores da mesma origem.
 
+### 6.3 Depois das regras locais (100200 / 100201)
+
+Mesmo comando, repetido em 2026-11-23 às 16:33 local (19:33 UTC), com as regras da
+[Fase 3, seção 3.7](../02-wazuh.md) ativas. O nmap deu o mesmo resultado: 22 e 80
+`open`, 998 `closed`, em 4,67 s.
+
+| Regra | Nível | Alertas | O que é |
+|---|---|---|---|
+| **100200** | 3 | 9 | cada alerta `ET SCAN *` (antes 86601); mesma descrição `Suricata: Alert - <assinatura>`, grupo extra `scan` |
+| **100201** | 10 | **1** | `Suricata: port scan de 10.0.30.100 contra 10.0.20.10`, MITRE **T1046**; disparou no 4º alerta 100200 |
+
+- **9 e não 10 alertas 100200:** a regra 100201 entrou no lugar do 4º alerta. Quando a
+  correlação dispara, o Wazuh emite o 100201 em vez do 100200 daquele evento.
+- **Um único 100201:** são 3+ assinaturas ET SCAN distintas, mesma origem e destino, em
+  10 s. O `ignore="60"` segura as repetições do mesmo scan. A interface não entra na
+  conta: o par em3/em2 do mesmo pacote conta como um SID só.
+- A lacuna da seção 4 continua: um scan que evite as portas das assinaturas
+  (`-p 1-1000`) não gera nenhum 100200, e portanto nenhum 100201.
+
 ## 7. Próximos passos
 
 - ~~Repetir contra o **DVWA (`10.0.20.10`)**~~ — feito (seção 6).
-- Deduplicar alertas do Suricata por `flow` ou SID + destino na regra de correlação
-  (o mesmo pacote gera um alerta por interface).
-- Variações: `-sT`, `-sV`, `-T1` (lento), `-p-` — quais o Suricata pega?
+- ~~Deduplicar alertas do Suricata por SID + destino na regra de correlação~~ — feito
+  (regra 100201, seção 6.3).
+- Variações: `-sT`, `-sV`, `-T1` (lento), `-p-` — quais o Suricata pega? O `-T1` espaça
+  as sondas em ~15 s, mais que a janela de 10 s da 100201.
 - ~~Enviar o `eve.json` ao Wazuh~~ — feito (seção 2.1).
-- Escrever a regra de correlação de port scan em `detections/wazuh/` (vários alertas
-  86601 da mesma origem em pouco tempo → nível alto) + equivalente Sigma em
-  `detections/sigma/`.
+- ~~Regra de correlação de port scan em `detections/wazuh/`~~ — feito (100200/100201).
+  Falta o equivalente Sigma em `detections/sigma/`.
+- Correlação por volume (muitas portas distintas, sem depender de assinatura) para
+  fechar a lacuna da seção 4.
 
 ## Reproduzir
 
@@ -221,4 +249,5 @@ com eventos posteriores da mesma origem.
    (pfSense no snapshot `syslog-ng-ok`).
 5. Repetição (seção 6): pfSense no snapshot `syslog-ng-filterlog`, `vagrant up dvwa
    --no-provision` (o timeout de SSH do Vagrant é esperado — a NAT do DVWA fica cortada)
-   → `sudo nmap -sS -Pn 10.0.20.10`.
+   → `sudo nmap -sS -Pn 10.0.20.10`. Com as regras locais, o esperado é
+   `rule.id: 100201` = 1 e alguns `100200` (seção 6.3).

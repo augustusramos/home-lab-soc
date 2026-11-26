@@ -108,6 +108,18 @@ Vagrant.configure("2") do |config|
         # pfSense (IP na LAN) envia syslog: Suricata EVE JSON + firewall
         "SYSLOG_ALLOWED"  => LAB[:lan][:gw],
       }
+
+    # Regras locais (detections/wazuh/*.xml). A pasta compartilhada está desligada,
+    # então o "file" copia para uma pasta temporária com nome único por execução
+    # (se o destino já existisse, o Vagrant aninharia a pasta dentro dele).
+    # O detections.sh compara, instala, roda `wazuh-analysisd -t` e só reinicia se
+    # algo mudou. Só as regras:
+    #   vagrant provision wazuh --provision-with detections-files,detections
+    stage = "/tmp/home-lab-detections-#{Time.now.strftime('%Y%m%d%H%M%S')}"
+    w.vm.provision "detections-files", type: "file",
+      source: "detections/wazuh", destination: stage
+    w.vm.provision "detections", type: "shell",
+      path: "provision/wazuh/detections.sh", env: { "STAGE" => stage }
   end
 
   # ------------------------------------------------------------------

@@ -388,13 +388,17 @@ use` (a única ocorrência do dia é a das 12:36:28); cada stop levou ~30 s (o
 
 ## 3.7 Regras locais (`detections/wazuh/home-lab-soc_rules.xml`) — 2026-11-23
 
-Arquivo versionado, copiado para `/var/ossec/etc/rules/home-lab-soc_rules.xml` (dono
-`wazuh:wazuh`, `660`). O `rule_dir etc/rules` é carregado **depois** do ruleset padrão, o
-que permite o `overwrite`. IDs locais: 100100–100299.
+Arquivo versionado, instalado em `/var/ossec/etc/rules/home-lab-soc_rules.xml` (dono
+`wazuh:wazuh`, `660`) pelo provisionamento, desde 2026-11-26 (seção 3.7.3). O
+`rule_dir etc/rules` é carregado **depois** do ruleset padrão, o que permite o
+`overwrite`. IDs locais: 100100–100299.
 
 | Regra | O quê | Nível |
 |---|---|---|
 | **100100** | Exceção ao falso positivo `__PSScriptPolicyTest_<8>.<3>.ps1/.psm1` (filha de 92205/92213): só com `powershell.exe` legítimo (System32/SysWOW64) **e** em `C:\Windows\SystemTemp\` ou `C:\Users\<u>\AppData\Local\Temp\` **e** no formato aleatório do nome | 0 |
+| **100101** | Atualização do Defender (filha da 92217): `MpCmdRun.exe` do `Platform\<versão>\`, como SYSTEM, gravando `C:\Windows\SystemTemp\<GUID>MpCommU\mpam-<8 hex>.exe` ou `UpdatePlatform.exe` — seção 3.7.4 | 3 |
+| **100102** | `MpCmdRun.exe` gravando executável em qualquer outro lugar de `C:\Windows` (filha da 92217), MITRE T1105 | **12** |
+| **100103** | `MpCmdRun.exe` gravando executável **fora** de `C:\Windows` (irmã da 92217), MITRE T1105 | **12** |
 | **87701** (overwrite) | Bloqueio individual do pfSense visível: mesmo `if_sid`/`action`/grupos/compliance do original, **sem `no_log`**, nível 5 → **3**, descrição com origem/destino | 3 |
 | **100200** | Alertas `ET SCAN *` do Suricata (filha da 86601, mesma descrição) | 3 |
 | **100201** | Port scan: 3+ SIDs ET SCAN distintos, mesma origem e destino, em 10 s (`frequency="4"`, `ignore="60"`), MITRE T1046 | **10** |
@@ -460,6 +464,83 @@ Para confirmar que o zero não é falha de coleta: as duas conexões TCP do sysl
 
 **Leitura:** com o lab parado, o overwrite não gera ruído. Os bloqueios com log acontecem nas regras da ATT e da DMZ, e essas redes só têm tráfego com a Kali ou o DVWA ligados. A LAN libera o tráfego, e o DNS da ATT foi bloqueado sem log (seção 2.6.2 da Fase 2). Esta medição **não** cobre o DVWA e a Kali ligados e ociosos, que é o próximo ponto a medir se o painel ficar poluído.
 
+### 3.7.3 Deploy pelo provisionamento (2026-11-26)
+
+Dois provisionadores no `Vagrantfile`, depois do `install.sh`:
+
+```bash
+vagrant provision wazuh --provision-with detections-files,detections
+```
+
+- **`detections-files`** (tipo `file`) copia `detections/wazuh/` para
+  `/tmp/home-lab-detections-<timestamp>`. A pasta compartilhada está desligada, e o nome
+  muda a cada execução porque, se o destino existisse, o Vagrant aninharia a pasta dentro
+  dele.
+- **`detections`** roda `provision/wazuh/detections.sh`:
+  - converte CRLF → LF e compara cada `*.xml` com o instalado. **Nada mudou → não
+    reinicia**;
+  - mudou → backup em `/var/ossec/backup/home-lab-soc/rules-<ts>/` (fora de `etc/rules`,
+    onde todo `.xml` é carregado), instala, roda `wazuh-analysisd -t` e reinicia. Depois
+    confere analysisd, wazuh-db, porta 55000 e erros no `ossec.log`;
+  - mantém um manifesto (`/var/ossec/etc/.home-lab-soc-rules.manifest`): um `.xml` que sai
+    do repo é removido no deploy seguinte. O `local_rules.xml` do pacote nunca é tocado;
+  - stage sem nenhum `.xml` → aborta, para uma cópia falha não apagar as regras.
+
+**Achado: o exit code do `-t` não basta.** Testado com uma cópia do `ossec.conf` apontando
+para uma pasta candidata: `if_sid` inexistente (7617/7619, a regra é **ignorada**), ID
+duplicado (7612) e valor de atributo inválido (7600) saem com **exit 0** e só um WARNING.
+Só XML quebrado dá exit 1. Como o lab limpo não gera nenhum WARNING no `-t`, o script
+reprova o deploy em qualquer WARNING/ERROR/CRITICAL: restaura o backup e não reinicia.
+
+| Execução | Resultado |
+|---|---|
+| 1ª e 2ª (arquivo já igual ao instalado à mão em 23/11) | "já atualizadas", sem restart; a 2ª gravou o manifesto (a 1ª saía antes — corrigido) |
+| 3ª (100101–100103 novas, 12:44 UTC) | backup, `-t` sem WARNING, restart; validação: wazuh-db real, 0 órfãos, authenticate 200, `/agents` 200 ✅ |
+
+### 3.7.4 Atualização do Defender e a 92217 (2026-11-26)
+
+**Achado (alertas de 23/11):** 6× 92217 "Executable dropped in Windows root folder" (nível
+6, T1570), todas do `C:\ProgramData\Microsoft\Windows Defender\Platform\4.18.26100.4-0\MpCmdRun.exe`
+como SYSTEM, gravando `C:\Windows\SystemTemp\<GUID>MpCommU\mpam-<8 hex>.exe` e
+`UpdatePlatform.exe`, em três ciclos (boot, +10 min, +20 min). Nos 4688 (67027) do mesmo
+minuto, o `MsMpEng.exe` inicia `MpCmdRun.exe SignaturesUpdateService -ScheduleJob
+-HttpDownload -RestrictPrivileges`: é a atualização de assinaturas. A 92217 se chama "root
+folder", mas a regex pega executável em **qualquer** subpasta de `C:\Windows`.
+
+**Por que não nível 0:** o `MpCmdRun.exe` é um LOLBin (`-DownloadFile -url … -path …`,
+T1105). A exceção (100101, nível 3) amarra imagem, usuário, pasta com GUID e os dois nomes.
+O resto vira 100102/100103 (nível 12); mesmo caminho com outro usuário ou com um
+`MpCmdRun.exe` copiado continua na 92217 (6). Fora de `C:\Windows`, antes não havia alerta
+nenhum.
+
+**Achado: ordem das irmãs.** O Wazuh testa primeiro as irmãs de **nível maior** (no mesmo
+nível, a ordem de carga). Prova nos dados de 23/11: o `__PSScriptPolicyTest_` em
+`AppData\Local\Temp` caiu na 92213 (15), e não na 92200 (6), que vem antes no arquivo. Por
+isso a 100103 (12) é testada antes da 92217 (6) e exclui `C:\Windows\` com um lookahead;
+sem isso, pegaria a própria atualização do Defender com nível 12.
+
+**Testes antes do deploy:**
+- `wazuh-analysisd -t` com a candidata no lugar do `etc/rules`: exit 0, **0 WARNINGs**
+  (o `negate="yes"` é aceito). Controle com `if_sid 99999999` → 2 WARNINGs, prova de que a
+  candidata foi carregada.
+- Simulação da escolha de regra (lê o XML candidato e o `0830-sysmon_id_11.xml`, irmãs por
+  nível): **23/23**. Os 6 eventos reais → 100101; outro usuário, `MpCmdRun.exe` copiado,
+  svchost com o nome esperado → 92217; 7 destinos em `C:\Windows` (Temp, `evil.exe` na
+  MpCommU, `mpam-zzzzzzzz`, subpasta, sem GUID, `System32\evil.dll`, raiz do
+  `SystemTemp`) → 100102; ProgramData, Downloads, `D:\` → 100103; AppData\Temp → 92213
+  (15); Users\Public → 92207 (12); `.log` → nada; regressão da 100100 → ok. Com a ordem
+  "só de carga", a regressão dava 92201: foi a simulação que revelou a ordem por nível.
+
+**Teste ao vivo: pendente.**
+- **Caso positivo:** o Windows foi retomado de *saved state* (sem boot) e está sem
+  internet (NAT desligada, assinaturas com 14 dias). O MpCmdRun só criou um `.lock`; sem
+  download não há `mpam-*.exe`.
+- **Abuso (`-DownloadFile` de um servidor HTTP temporário em `10.0.10.10:8000`):** o
+  **Defender do host** detectou `Trojan:Win32/MpUtilAbuse.A` (Grave) na linha de comando
+  do `VBoxManage guestcontrol` (PowerShell codificado contendo `MpCmdRun -DownloadFile`) e
+  bloqueou o processo. Nada chegou ao Windows (sem `t.exe`, 0 detecções lá). O servidor
+  foi parado, os arquivos foram apagados, e a porta 8000 está fechada.
+
 ---
 
 ## ✅ Checklist da Fase 3
@@ -477,7 +558,9 @@ Para confirmar que o zero não é falha de coleta: as duas conexões TCP do sysl
 - [x] Prevenção contra `.pid` velhos após desligamento abrupto (incidente 3.6)
 - [x] `KillMode=control-group`: `restart` sem API órfã (incidente 3.6.1)
 - [x] Regras locais: exceção `__PSScriptPolicyTest_*`, 87701 visível (nível 3), correlação de port scan (seção 3.7)
-- [ ] Deploy de `detections/wazuh/*.xml` pelo provisionamento (hoje copiado à mão)
+- [x] Deploy de `detections/wazuh/*.xml` pelo provisionamento, com `-t` estrito (seção 3.7.3)
+- [x] Exceção da 92217 para a atualização do Defender, nível 3 + MpCmdRun fora do esperado nível 12 (seção 3.7.4)
+- [ ] Teste ao vivo das 100101–100103 (bloqueado pelo Defender do host; seção 3.7.4)
 
 Próximo: **integração Suricata → Wazuh**, depois **Fase 4** (alvos + regras de firewall
 da seção 2.6).
