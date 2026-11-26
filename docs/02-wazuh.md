@@ -553,16 +553,31 @@ com `-EncodedCommand` foi bloqueada pelo **Defender do host**, `Trojan:Win32/MpU
     para um `MpCmdRun.exe` de build antigo (com `-DownloadFile`), ou para outro binário
     renomeado para esse nome. Validação efetiva, então: carga no `analysisd -t` sem WARNING,
     simulação 23/23 contra o ruleset real, e **0 falsos positivos ao vivo**.
-- **Caso positivo (100101):** NAT ligada por ~4 min, `Update-MpSignature`
-  (1.463.255.0 → 1.463.478.0), NAT desligada. A atualização veio pelo `MpSigStub.exe`
-  (`.vdm` em `C:\Windows\Temp\<GUID>\`) e pelo Windows Update (`AM_Delta.exe`), **não** pelo
-  `MpCmdRun → SystemTemp\<GUID>MpCommU\mpam-*.exe`. Esse padrão (os eventos de 23/11) é do
-  **boot**, não do `Update-MpSignature`. Logo **nenhuma 100101** nesta janela. O
-  `AM_Delta.exe` solto pelo `svchost` gerou **1× 92217 nível 6** — corretamente **fora** das
-  minhas regras, que exigem imagem `MpCmdRun`. Um positivo da 100101 ao vivo precisa de um
-  **boot** da VM (pendente).
+- **Caso positivo (100101):** o drop `MpCmdRun → C:\Windows\SystemTemp\<GUID>MpCommU\mpam-*.exe`
+  só acontece quando **(a)** o MpCmdRun roda como **SYSTEM** (aí `%TEMP%` = `C:\Windows\SystemTemp`)
+  **e (b)** há um pacote de assinatura para baixar. Tentativas de 2026-11-26:
+  1. `Update-MpSignature` (NAT on): atualizou via `MpSigStub.exe`/Windows Update
+     (`AM_Delta.exe`, 1× 92217 nível 6, correto), **não** pelo caminho do MpCmdRun. Nada.
+  2. `MpCmdRun SignaturesUpdateService -ScheduleJob -HttpDownload` como **usuário vagrant**
+     (NAT on): extraiu `mpam-*.exe`/`UpdatePlatform.exe`, mas em
+     `C:\Users\vagrant\AppData\Local\Temp\<GUID>MpCommU\` → **2× 92213 nível 15**, não a
+     100101. Artefato do método (rodar como usuário, não SYSTEM); não ocorre na operação
+     normal, em que o job é do SYSTEM.
+  3. **Dois reboots da VM** (`shutdown /r`; o botão ACPI é ignorado nesta box — ação do botão
+     configurada como "não fazer nada"). No 2º boot (14:09 UTC, NAT on) o job do boot rodou
+     como SYSTEM **com internet**, mas as assinaturas já estavam na última versão (atualizadas
+     3× hoje) → **nada a baixar → nenhuma extração → nenhuma 100101** em ~9 min.
+  - **Conclusão:** os **6 eventos reais de 23/11** (assinaturas 14 dias atrasadas, job do
+    SYSTEM no boot com download) são o positivo verdadeiro da 100101 — a simulação os
+    reclassifica 100101 contra o ruleset real. Um positivo **fresco sob demanda** exigiria
+    forçar assinatura velha (`MpCmdRun -RemoveDefinitions -All`, que remove as assinaturas de
+    AV por um tempo) + job do SYSTEM com NAT on — mudança de postura de segurança **não feita
+    sem aprovação**. Validação aceita: 23/23 na simulação (inclui os 6 reais), `analysisd -t`
+    sem WARNING, 0 falsos positivos.
 
-Servidor parado, arquivos apagados, porta 8000 fechada, `C:\lab` removido da VM.
+Servidor parado, arquivos apagados, porta 8000 fechada, `C:\lab` removido da VM, real-time
+religado, NAT desligada. Sobrou o `mpam-*.exe` da tentativa 2 em `AppData\Local\Temp` (já
+alertado como 92213; inócuo, limpo no próximo boot).
 
 ---
 
@@ -584,7 +599,7 @@ Servidor parado, arquivos apagados, porta 8000 fechada, `C:\lab` removido da VM.
 - [x] Deploy de `detections/wazuh/*.xml` pelo provisionamento, com `-t` estrito (seção 3.7.3)
 - [x] Exceção da 92217 para a atualização do Defender, nível 3 + MpCmdRun fora do esperado nível 12 (seção 3.7.4)
 - [x] Teste ao vivo das 100102/100103: 0 falsos positivos; positivo real impossível nesta VM (`-DownloadFile` removido da plataforma `4.18.26100.4`) — seção 3.7.4
-- [ ] Positivo ao vivo da 100101: precisa de boot da VM (`Update-MpSignature` usa o MpSigStub, não o MpCmdRun/MpCommU) — seção 3.7.4
+- [~] Positivo ao vivo da 100101: não reproduzido (assinaturas já atuais → job do boot não extrai mpam); validado pelos 6 eventos reais de 23/11 na simulação. Positivo fresco exigiria remover definições — seção 3.7.4
 
 Próximo: **integração Suricata → Wazuh**, depois **Fase 4** (alvos + regras de firewall
 da seção 2.6).
