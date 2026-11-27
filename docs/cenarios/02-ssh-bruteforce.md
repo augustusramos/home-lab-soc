@@ -9,7 +9,7 @@
 | **Ferramenta** | `hydra` (SSH), wordlist de 12 senhas com a correta no fim |
 | **Sensor de host** | agente Wazuh `dvwa` (001) lendo `/var/log/auth.log` |
 | **Sensor de rede** | Suricata (pfSense), interfaces ATT/DMZ |
-| **Resultado** | ✅ Ataque teve sucesso · ✅ força bruta detectada · ⚠️ **login de sucesso (5715) NÃO alertado** (ver seção 4) |
+| **Resultado** | ✅ Ataque teve sucesso · ✅ força bruta detectada (`suporte`→5763, `admin`→5712) · ⚠️ **login de sucesso (5715) NÃO alertado** (ver seção 4) |
 
 > O SSH do DVWA é alcançável a partir da ATT (regra ATT #1), confirmado no
 > [cenário 01](01-nmap-recon.md) (`22/tcp open`). A rota é ATT→DMZ via pfSense; a NAT do
@@ -121,7 +121,7 @@ A força bruta gerou tráfego que o ET Open pegou, e apareceu já como as regras
 - **100201 não disparou** — correto: exige 3+ assinaturas ET SCAN **distintas** na janela, e
   aqui foram 2. Força bruta SSH é, por natureza, detecção de **host**; a rede corrobora.
 
-## 6. Rodada de contraste — usuário inexistente `admin` (esperado)
+## 6. Rodada de contraste — usuário inexistente `admin` (2026-11-27, 13:09 UTC)
 
 Para ver o outro caminho de regra (usuário **inexistente**):
 
@@ -129,13 +129,21 @@ Para ver o outro caminho de regra (usuário **inexistente**):
 sudo hydra -l admin -P ~/cenario02-wordlist.txt -t 4 -V ssh://10.0.20.10
 ```
 
-| Regra | Nível | Quando |
-|---|---|---|
-| **5710** | 5 | cada tentativa com usuário inexistente ("Attempt to login using a non-existent user") |
-| **5712** | **10** | 8+ falhas 5710 em 120 s → força bruta, usuário inexistente |
+Resultado ao vivo (todas falharam, `admin` não existe):
 
-Contraste: `suporte` (válido) → **5760→5763**; `admin` (inexistente) → **5710→5712**.
-*(Resultado ao vivo a confirmar — preencher quando a rodada for executada.)*
+| Regra | Nível | Alertas | Descrição |
+|---|---|---|---|
+| **5710** | 5 | **17** | sshd: Attempt to login using a non-existent user (`Invalid user admin from 10.0.30.100`) |
+| **5712** | **10** | **1** | sshd: brute force, usuário inexistente (13:09:18) |
+
+- **17 alertas 5710 para 12 tentativas:** com usuário inexistente o sshd loga **duas** linhas
+  por tentativa (`Invalid user admin` **e** `Failed password for invalid user admin`), então
+  o volume é maior que a contagem de senhas.
+- **Contraste que fecha o cenário:** `suporte` (válido) → **5760 → 5763**; `admin`
+  (inexistente) → **5710 → 5712**. São caminhos de regra distintos para a mesma técnica
+  (T1110), e o analista usa a diferença para saber se o atacante mirou uma conta real.
+- Diferente da rodada do `suporte`, **não houve** `2502`/`5503`/`5502` relevantes — o caminho
+  do usuário inexistente é limpo (5710 → 5712).
 
 ## 7. Lacunas e lições
 
