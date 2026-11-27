@@ -157,6 +157,12 @@ Vagrant.configure("2") do |config|
       }
     # Troca a senha padrão do usuário vagrant (o alvo do cenário 02 é outro usuário)
     d.vm.provision "harden", type: "shell", path: "provision/ubuntu-dvwa/harden.sh"
+    # Cenário 02 (força bruta SSH): usuário dedicado com senha FRACA de propósito.
+    # Não roda no provisionamento padrão (run: "never"); só sob demanda:
+    #   vagrant provision dvwa --provision-with cenario02-user
+    d.vm.provision "cenario02-user", type: "shell", run: "never",
+      path: "provision/ubuntu-dvwa/cenario02-user.sh",
+      env: { "C02_USER" => "suporte", "C02_PASS" => "suporte123" }
   end
 
   # ------------------------------------------------------------------

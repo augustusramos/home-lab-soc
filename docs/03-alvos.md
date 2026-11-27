@@ -135,8 +135,9 @@ Snapshots: **`dvwa-isolado`** (VM desligada, NAT desconectada) → **`dvwa-senha
 - **Usuário `vagrant` × cenário 02 (decisão):** as boxes bento vêm com `vagrant`/`vagrant`
   e a Kali alcança o SSH do DVWA (regra ATT #1) — um atalho acidental para o brute force.
   **Decidido:** a senha do `vagrant` foi trocada por uma aleatória forte (`harden.sh`); no
-  **cenário 02** será criado um **usuário dedicado** (ex.: `suporte`) com senha fraca
-  **de propósito**, documentada no próprio cenário. Validado: a senha antiga é recusada
+  **cenário 02** foi criado o **usuário dedicado `suporte`** (uid 1001) com senha fraca
+  **de propósito** (`suporte123`), via `provision/ubuntu-dvwa/cenario02-user.sh` (2026-11-27,
+  [cenário 02](cenarios/02-ssh-bruteforce.md)). Validado: a senha antiga é recusada
   (`The specified user was not able to logon on guest`) e o SSH por chave do Vagrant segue
   funcionando. Snapshot: `dvwa-senha-forte`.
 - **Desligamento (intermitente):** o primeiro ACPI desligou em 11 s; nas duas vezes
