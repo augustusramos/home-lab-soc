@@ -99,8 +99,21 @@ linha do log com pcre2 case-insensitive).
 UNION → **100301 (15)**. Casos de tráfego normal **não** sobem: busca legítima com "select"
 (200) fica na 31106 (6); apóstrofo/"from" benignos ficam em nível 0; SQLi que recebeu **404**
 fica na 31103 (não servida). Deploy pelo provisionamento (`detections.sh`, `-t` robusto) em
-2026-11-30; validação de API OK. **Ao vivo (repetir o SQLi): pendente** — a fazer ligando
-DVWA e Kali.
+2026-11-30; validação de API OK.
+
+**Validação ao vivo (2026-11-30, 14:11 UTC):** repetidos os dois SQLi no navegador da Kali
+contra o DVWA, com base limpa (marco 14:03 UTC; os únicos 2 alertas web do agente `dvwa`
+depois disso foram os do teste — sem contaminação do replay de Suricata, ver seção 7):
+
+| Hora UTC | Ataque | Regra | Nível |
+|---|---|---|---|
+| 14:11:00 | `' OR '1'='1` (booleano, listou os usuários) | **100300** | **12** |
+| 14:11:12 | `1' UNION SELECT user, password FROM users -- -` (despejou os hashes) | **100301** | **15** |
+
+**Antes × depois:** o **mesmo** ataque UNION que em 27/11 saía só como **31106 nível 6** (mais
+baixo que uma tentativa falha) agora é elevado a **100301 nível 15 (crítico)**, e o bypass
+booleano a **100300 nível 12 (alto)**. Confirmado de ponta a ponta: Apache → agente `dvwa` →
+regra local.
 
 > ⚠️ **FP residual (limitação conhecida):** a 100300/100301 casa um **padrão** no log, não
 > parseia SQL. Um tráfego benigno **raro** que contenha, adjacentes, termos como
@@ -119,9 +132,10 @@ DVWA e Kali.
 
 ## 6. Lacunas e lições
 
-1. ~~**SQLi bem-sucedida alerta em nível 6** (31106)~~ — **resolvido** (2026-11-30): regras
-   locais **100300** (servida, nível 12) e **100301** (+ exfiltração, nível 15), seção 4.1.
-   Limitação: FP residual por padrão adjacente em tráfego benigno raro (ver 4.1).
+1. ~~**SQLi bem-sucedida alerta em nível 6** (31106)~~ — **resolvido e validado ao vivo**
+   (2026-11-30): regras locais **100300** (servida, nível 12) e **100301** (+ exfiltração,
+   nível 15), seção 4.1. Limitação: FP residual por padrão adjacente em tráfego benigno raro
+   (ver 4.1).
 2. **Só payload em GET aparece no `access.log`.** Ataques via **POST** (ex.: formulários de
    login, SQLi POST) não expõem o corpo no access.log — exigiriam ModSecurity/WAF ou log de
    aplicação. Lacuna de cobertura a registrar.
