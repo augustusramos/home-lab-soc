@@ -79,6 +79,36 @@ code 200"**, não a 31103 — quando o ataque funciona, a 31106 é que aparece (
 que a intuição espera (cenário 02: 5715 ausente; aqui: 31103 virando 31106). Sempre cruzar
 com o `access.log`, a fonte da verdade.
 
+## 4.1 Regra local: elevar a SQLi SERVIDA (100300 / 100301) — 2026-11-30
+
+Fecha a lacuna #1: a SQLi que o alvo **serviu** (HTTP 200) deixava de alertar em nível alto
+(a 31106 nível 6 substitui a 31103). Duas regras locais em
+[`detections/wazuh/`](../../detections/wazuh/home-lab-soc_rules.xml) reclassificam por
+severidade:
+
+| Regra | Nível | Dispara quando |
+|---|---|---|
+| **100300** | 12 | SQLi **servida** (`<id>^200</id>`), filha da 31106 **e** da 31164, com um discriminador FORTE de injeção no `<regex>` (UNION SELECT, aspa+OR/AND, tautologia `'1'='1`, `information_schema`, `group_concat`, `concat(`, `sleep(`) |
+| **100301** | 15 | o acima **+ exfiltração** (UNION SELECT, `FROM <users/information_schema/mysql>`, `group_concat`, `concat(...pass/user)`) |
+
+**Detalhe de implementação:** `id` (código HTTP) e `url` são **campos estáticos** no Wazuh —
+não aceitam `<field name=...>`. Usei as tags próprias `<id>` e `<regex type="pcre2">` (casa a
+linha do log com pcre2 case-insensitive).
+
+**Validação (logtest, eventos reais de 27/11, antes do deploy):** booleano → **100300 (12)**;
+UNION → **100301 (15)**. Casos de tráfego normal **não** sobem: busca legítima com "select"
+(200) fica na 31106 (6); apóstrofo/"from" benignos ficam em nível 0; SQLi que recebeu **404**
+fica na 31103 (não servida). Deploy pelo provisionamento (`detections.sh`, `-t` robusto) em
+2026-11-30; validação de API OK. **Ao vivo (repetir o SQLi): pendente** — a fazer ligando
+DVWA e Kali.
+
+> ⚠️ **FP residual (limitação conhecida):** a 100300/100301 casa um **padrão** no log, não
+> parseia SQL. Um tráfego benigno **raro** que contenha, adjacentes, termos como
+> `union select` ou uma aspa seguida de `or`/`and` **e** que retorne 200 **e** já tenha
+> disparado a 31103/31164 seria elevado por engano. É improvável em app normal (a aspa crua e
+> o `union select` quase não ocorrem em URLs legítimas), mas não é zero. Em produção real,
+> ajustar por aplicação (allowlist de rotas) ou usar um WAF com parsing de verdade.
+
 ## 5. Detecção no Suricata (rede)
 - **86601 ×2**, assinatura **`ET WEB_SERVER SELECT USER SQL Injection Attempt in URI`**
   (nível 3). O UNION com `SELECT user` casou a assinatura ET. São 2 alertas (uma por interface
@@ -89,9 +119,9 @@ com o `access.log`, a fonte da verdade.
 
 ## 6. Lacunas e lições
 
-1. **SQLi bem-sucedida alerta em nível 6** (31106) — baixo para uma exfiltração de
-   credenciais. **Próximo passo:** regra local que eleve "SQLi/web attack + 200" (ou dump de
-   `FROM users`) para nível alto, análogo às regras da [Fase 3](../02-wazuh.md).
+1. ~~**SQLi bem-sucedida alerta em nível 6** (31106)~~ — **resolvido** (2026-11-30): regras
+   locais **100300** (servida, nível 12) e **100301** (+ exfiltração, nível 15), seção 4.1.
+   Limitação: FP residual por padrão adjacente em tráfego benigno raro (ver 4.1).
 2. **Só payload em GET aparece no `access.log`.** Ataques via **POST** (ex.: formulários de
    login, SQLi POST) não expõem o corpo no access.log — exigiriam ModSecurity/WAF ou log de
    aplicação. Lacuna de cobertura a registrar.

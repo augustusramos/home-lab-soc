@@ -154,3 +154,52 @@
   </rule>
 
 </group>
+
+<!-- ===================================================================== -->
+<!-- 4. Ataque web SQLi SERVIDO (cenário 03): reclassifica por severidade     -->
+<!-- ===================================================================== -->
+<!--
+  Problema (cenário 03, 2026-11-27): o UNION que exfiltrou credenciais saiu só como 31106
+  nível 6 — mais baixo que uma tentativa falha (31103 nível 7) — porque a 31106 ("web attack
+  returned 200") é filha da 31103 e a substitui na cadeia. O booleano servido ficou na 31164
+  nível 6. Estas regras elevam a SQLi que o alvo REALMENTE SERVIU (HTTP 200).
+
+  Campos do decoder web-accesslog: data.url (query URL-encoded: + = espaço, %27 = aspa,
+  %3D = '='); data.id = código HTTP.
+
+  FP: a 31103 base já casa "select"/"from"/"where" soltos (ruidosa). Para NÃO herdar esse
+  ruído, a 100300 exige um discriminador FORTE de injeção, não "select" nu:
+    UNION SELECT · aspa seguida de OR/AND · tautologia '1'='1 · ='+(or|union|--|;) ·
+    information_schema · group_concat · concat( · sleep( · benchmark(.
+  Assim "select+a+plan" (200) fica na 31106 nível 6; só injeção real sobe.
+
+  Níveis: 100300 = SQLi servida (nível 12, alto). 100301 = + exfiltração (nível 15, crítico).
+  Validado no /logtest com os 2 eventos reais de 27/11: booleano -> 100300 (12);
+  UNION SELECT user,password FROM users -> 100301 (15).
+-->
+<group name="local,web,attack,">
+
+  <rule id="100300" level="12">
+    <if_sid>31106, 31164</if_sid>
+    <id>^200</id>
+    <regex type="pcre2">(?i)union(\s|\+|%20)+select|%27(\s|\+|%20|%2B)*(or|and)(\s|\+|%20|%2B)|%27\d*%27(%3D|=)%27|=%27(\s|\+|%20)*(or|union|--|%2D|;|%3B)|information_schema|group_concat|concat(\(|%28)|sleep(\(|%28)|benchmark(\(|%28)</regex>
+    <description>SQL injection SERVIDA pelo alvo (HTTP 200): $(url)</description>
+    <options>no_full_log</options>
+    <mitre>
+      <id>T1190</id>
+    </mitre>
+    <group>attack,sql_injection,web_attack_success,</group>
+  </rule>
+
+  <rule id="100301" level="15">
+    <if_sid>100300</if_sid>
+    <regex type="pcre2">(?i)union(\s|\+|%20)+select|group_concat|(\s|\+|%20)from(\s|\+|%20)+(information_schema|mysql\.|[%\w]*users?\b)|concat(\(|%28).{0,40}(pass|user|hash)</regex>
+    <description>SQL injection com EXFILTRAÇÃO de dados, servida (HTTP 200): $(url)</description>
+    <options>no_full_log</options>
+    <mitre>
+      <id>T1190</id>
+    </mitre>
+    <group>attack,sql_injection,data_exfiltration,</group>
+  </rule>
+
+</group>

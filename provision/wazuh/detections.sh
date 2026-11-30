@@ -93,17 +93,31 @@ for n in "${CHANGE[@]}"; do install -o wazuh -g wazuh -m 0660 "$STAGE/$n" "$RULE
 for n in "${REMOVE[@]}"; do rm -f "$RULES/$n"; done
 write_manifest
 
-# O exit code do -t só pega XML quebrado. Regra com if_sid inexistente (7617/7619:
-# a regra é IGNORADA), ID duplicado (7612) ou atributo inválido (7600) saem com
-# exit 0 e um WARNING (testado em 2026-11-26). Com o lab limpo o -t não imprime
-# nenhum WARNING, então qualquer WARNING/ERROR/CRITICAL reprova o deploy.
-RC=0; OUT=$(/var/ossec/bin/wazuh-analysisd -t 2>&1) || RC=$?
-PROBLEMS=$(echo "$OUT" | grep -E "WARNING|ERROR|CRITICAL" || true)
-if [ "$RC" -ne 0 ] || [ -n "$PROBLEMS" ]; then
-  echo "$PROBLEMS" | head -10 | sed 's/^/    /'
+# Validação do -t. Com o manager ativo (e sob carga, ex.: vuln-scanner atualizando o
+# feed), o `wazuh-analysisd -t` às vezes carrega o ruleset BASE de forma parcial e emite
+# WARNINGs "Signature ID not found" espúrios para regras que referenciam SIDs base
+# (medido em 2026-11-30: ora 0, ora 14 warnings, para o MESMO arquivo). Comparar dois -t
+# separados é frágil por isso. Estratégia determinística:
+#   - reprova SEMPRE em exit!=0 ou ERROR/CRITICAL (pega XML/atributo inválido; não varia);
+#   - para "regra ignorada", olha só WARNINGs que citam uma regra DESTE arquivo; e dá
+#     RETRY, porque uma rodada em que o base carregou vem limpa. Uma regra de fato
+#     quebrada (if_sid/if_group inválido) avisa em TODA rodada -> nunca fica limpa.
+SIDS=$(grep -ohE 'rule id="[0-9]+"' "$STAGE"/*.xml 2>/dev/null | grep -oE '[0-9]+' | sort -u | paste -sd'|' -)
+ok_t=0; RC=0; FATAL=""; MINE=""
+for attempt in 1 2 3 4; do
+  OUT=$(/var/ossec/bin/wazuh-analysisd -t 2>&1); RC=$?
+  FATAL=$(echo "$OUT" | grep -E "ERROR|CRITICAL" || true)
+  MINE=$(echo "$OUT" | grep -E "WARNING" | grep -iE "rule (id )?'($SIDS)'" || true)
+  [ "$RC" -eq 0 ] && [ -z "$FATAL" ] && [ -z "$MINE" ] && { ok_t=1; break; }
+  [ -n "$FATAL" ] && break   # erro fatal é determinístico; não adianta repetir
+  sleep 4
+done
+if [ "$ok_t" -ne 1 ]; then
+  echo "$FATAL" | sed 's/^/    fatal: /'
+  echo "$MINE"  | sed 's/^/    regra ignorada: /'
   restore_and_fail "wazuh-analysisd -t reprovou as regras (exit $RC)"
 fi
-log "wazuh-analysisd -t ok (exit 0, sem WARNING)"
+log "wazuh-analysisd -t ok (exit 0, nenhuma regra local ignorada)"
 
 T=$(date '+%Y/%m/%d %H:%M:%S')
 systemctl restart wazuh-manager || { log "ERRO: restart do wazuh-manager falhou (regras novas já passaram no -t)"; exit 1; }
