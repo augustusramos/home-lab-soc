@@ -26,3 +26,8 @@ captures/
 Thumbs.db
 Desktop.ini
 .DS_Store
+
+# graphify (local: settings.json/CLAUDE.md têm caminho fixo desta máquina)
+graphify-out/
+.claude/
+/CLAUDE.md
