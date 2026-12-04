@@ -21,6 +21,7 @@ logs/
 captures/
 *.pcap
 *.pcapng
+/devlog.md
 
 # SO
 Thumbs.db
