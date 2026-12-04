@@ -203,3 +203,50 @@
   </rule>
 
 </group>
+
+<!-- ===================================================================== -->
+<!-- 5. Execução pós-acesso no host (cenário 04 — Atomic Red Team)            -->
+<!-- ===================================================================== -->
+<!--
+  Técnicas de endpoint do cenário 04, ancoradas nos eventos REAIS das execuções de
+  2026-12-04. Campos do eventchannel chegam com barras duplicadas, por isso \\\\ casa
+  uma barra do Windows (mesma convenção das regras 100100-100103).
+
+  100110 (mshta -> shell): proxy execution via mshta.exe que gera powershell/cmd
+         (T1218.005). O par pai=mshta.exe -> filho=powershell|pwsh|cmd quase nunca é
+         benigno. Sysmon EID 1 (grupo sysmon_event1).
+
+  100111 (LSASS via comsvcs): rundll32 chamando comsvcs.dll!MiniDump na linha de comando
+         (T1003.001). Ancorada na 67027 (Security 4688, auditoria de criação de processo
+         COM linha de comando — ligada em provision/windows/logging.ps1) porque foi ISSO
+         que capturou a tentativa real em 2026-12-04: o Defender/AMSI bloqueou o scriptblock
+         antes de o rundll32 criar processo, então não houve Sysmon EID 1 do rundll32 nem
+         EID 10 de acesso ao lsass. Exige comsvcs E MiniDump juntos (assinatura do método),
+         o que NÃO casa rundll32 benigno nem o cleanup (Remove-Item ...lsass-comsvcs.dmp).
+         Extensão futura (quando o ataque não for bloqueado): Sysmon EID 10 com
+         TargetImage lsass.exe e GrantedAccess 0x1010/0x1410/0x1438.
+-->
+<group name="local,windows,sysmon,">
+
+  <rule id="100110" level="12">
+    <if_group>sysmon_event1</if_group>
+    <field name="win.eventdata.parentImage" type="pcre2">(?i)\\\\mshta\.exe$</field>
+    <field name="win.eventdata.image" type="pcre2">(?i)\\\\(powershell|pwsh|cmd)\.exe$</field>
+    <description>mshta.exe gerou um shell ($(win.eventdata.image)) — proxy execution (T1218.005)</description>
+    <mitre>
+      <id>T1218.005</id>
+    </mitre>
+    <group>attack,defense_evasion,mshta,</group>
+  </rule>
+
+  <rule id="100111" level="12">
+    <if_sid>67027</if_sid>
+    <field name="win.eventdata.commandLine" type="pcre2">(?i)(?=.*comsvcs)(?=.*minidump)</field>
+    <description>Tentativa de dump do LSASS via rundll32+comsvcs!MiniDump na linha de comando (T1003.001)</description>
+    <mitre>
+      <id>T1003.001</id>
+    </mitre>
+    <group>attack,credential_access,lsass_dump,</group>
+  </rule>
+
+</group>
