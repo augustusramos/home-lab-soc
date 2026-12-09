@@ -399,6 +399,12 @@ Arquivo versionado, instalado em `/var/ossec/etc/rules/home-lab-soc_rules.xml` (
 | **100101** | Atualização do Defender (filha da 92217): `MpCmdRun.exe` do `Platform\<versão>\`, como SYSTEM, gravando `C:\Windows\SystemTemp\<GUID>MpCommU\mpam-<8 hex>.exe` ou `UpdatePlatform.exe` — seção 3.7.4 | 3 |
 | **100102** | `MpCmdRun.exe` gravando executável em qualquer outro lugar de `C:\Windows` (filha da 92217), MITRE T1105 | **12** |
 | **100103** | `MpCmdRun.exe` gravando executável **fora** de `C:\Windows` (irmã da 92217), MITRE T1105 | **12** |
+| **100110** | Par pai→filho `mshta.exe` → `powershell\|pwsh\|cmd` (Sysmon EID 1), MITRE T1218.005 — [cenário 04](cenarios/04-atomic-red-team.md) | **12** |
+| **100111** | Linha de comando com `comsvcs` **e** `MiniDump` (Security 4688), dump de LSASS, MITRE T1003.001 — [cenário 04](cenarios/04-atomic-red-team.md) | **12** |
+| **100112** | Escrita em chave `...\CurrentVersion\Run`/`RunOnce` (filha da 92300, qualquer hive), MITRE T1547.001 — seção 3.7.5 | **12** |
+| **100113** | Run/RunOnce com `Details` em `\AppData\`, `\Temp\` ou `\Downloads\` (**irmã** da 100112, `if_sid 92300`), MITRE T1547.001 — seção 3.7.5 | **14** |
+| **100114** | `schtasks.exe` com `/create` (Sysmon EID 1), MITRE T1053.005 — seção 3.7.5 | **12** |
+| **100115** | `schtasks` + `/create` na linha de comando (filha da 67027, Security 4688), MITRE T1053.005 — seção 3.7.5 | **12** |
 | **87701** (overwrite) | Bloqueio individual do pfSense visível: mesmo `if_sid`/`action`/grupos/compliance do original, **sem `no_log`**, nível 5 → **3**, descrição com origem/destino | 3 |
 | **100200** | Alertas `ET SCAN *` do Suricata (filha da 86601, mesma descrição) | 3 |
 | **100201** | Port scan: 3+ SIDs ET SCAN distintos, mesma origem e destino, em 10 s (`frequency="4"`, `ignore="60"`), MITRE T1046 | **10** |
@@ -578,6 +584,57 @@ com `-EncodedCommand` foi bloqueada pelo **Defender do host**, `Trojan:Win32/MpU
 Servidor parado, arquivos apagados, porta 8000 fechada, `C:\lab` removido da VM, real-time
 religado, NAT desligada. Sobrou o `mpam-*.exe` da tentativa 2 em `AppData\Local\Temp` (já
 alertado como 92213; inócuo, limpo no próximo boot).
+
+### 3.7.5 Persistência: 100112–100115 e a precedência de irmãs (2026-12-09)
+
+Regras do [cenário 05](cenarios/05-persistencia.md) (detalhes, eventos reais e validação ao vivo
+estão lá).
+
+- **Run key (T1547.001):** o ruleset de estoque já detectava (`92300 → 92302`), mas em **nível 6**.
+  A **100112** (`if_sid 92300`, nível 12) herda o casamento de `targetObject` da 92300, que começa em
+  `SOFTWARE\...` e por isso vale para qualquer hive (`HKU\<SID>`, `HKU\.DEFAULT`, `HKLM`,
+  `WOW6432Node`). A **100113** (nível 14) acrescenta o discriminador no `Details`:
+  `(?i)\\\\(AppData|Temp|Downloads)\\\\`, ou seja, executável de persistência em pasta gravável
+  pelo usuário.
+- **Scheduled Task (T1053.005):** a nativa **60228** (nível 4) depende do EventID **4698**, que não
+  era gerado (auditoria *Other Object Access Events* desligada). A auditoria foi ligada em
+  `provision/windows/logging.ps1`, e a 60228 voltou a disparar. Em paralelo, a **100114** (Sysmon EID 1:
+  `image` `\schtasks.exe` + `/create`) e a **100115** (4688: `schtasks` **e** `/create` por lookahead)
+  dão a detecção comportamental, independente da auditoria. `/query`, `/delete` e `/change` não casam.
+
+**Achado: precedência de irmãs (o caso da 100113).** É a mesma regra da seção 3.7.4: o Wazuh testa
+primeiro a irmã de **nível maior**. A novidade é o **empate**: no mesmo nível vence a **carregada
+antes**, e o ruleset padrão carrega antes do `rule_dir etc/rules`. Sob a 92300 há duas nativas de
+nível 12, a **92301** (`Details` `.lnk/.vbs/.vba`) e a **92303** (`Details` com VNC). Na primeira
+versão a 100113 era **filha** da 100112:
+
+| `Details` | 100113 filha da 100112 | 100113 irmã (`if_sid 92300`) |
+|---|---|---|
+| `...\AppData\Roaming\evil.vbs` | **92301 / 12**: a 100112 perde o empate e a filha nunca é testada | **100113 / 14** |
+| `C:\Windows\Temp\tvnserver.exe` | **92303 / 12** | **100113 / 14** |
+
+Com nível 14 sob a 92300, a 100113 é avaliada antes de todas as irmãs de nível 12. **Regra prática:**
+uma regra local mais grave não pode ficar pendurada numa regra local que **empata** com uma nativa.
+Ela deve ser irmã das nativas e ter nível maior.
+
+**Testes:**
+- **Logtest:** não exercita o decoder `windows_eventchannel`, nem com `-l EventChannel`. Foi usado
+  um shim temporário (instalado e removido sem restart):
+  - entrada = `data.win` dos alertas reais (a saída do decoder nativo);
+  - âncoras = cópias das nativas, incluindo as irmãs concorrentes 92301/92302/92303 e 92032. Da cópia
+    da 60000 é preciso tirar o `<category>ossec</category>`, porque o decoder `json` não põe essa
+    categoria;
+  - regras 1001xx extraídas do arquivo de produção;
+  - resultado: 18/18, e foi esse teste que revelou o furo do empate.
+- **`wazuh-analysisd -t`** com o candidato: exit 0, 0 WARNING (controle com âncora inexistente → 4
+  WARNING).
+- **Ao vivo (2026-12-09):** Run key → **100112/12**; Run key com AppData/Temp → **100113/14**;
+  `schtasks /create` → **100114/12** + **100115/12** + **60228/4**; cleanups sem 1001xx.
+
+**FP nativo observado (roadmap):** a **92041** (nível 10, "Value added to registry key has
+Base64-like pattern") dispara em **todo** `reg add ... /d`. Na regex, o bloco base64 é
+`(?:[A-Za-z\d+\/]{4})*` (pode ser vazio) seguido de um final opcional, e nada é ancorado. Candidata a
+exceção local que exija base64 de verdade.
 
 ---
 

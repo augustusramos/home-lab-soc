@@ -134,6 +134,9 @@ de produção: allowlist por rota ou WAF.
 | 100101–100103 | Atualização do Defender rebaixada; `MpCmdRun.exe` gravando executável fora do esperado (LOLBin, T1105) elevado | 3 / 12 |
 | 87701 (overwrite) | Bloqueio individual do pfSense visível no SIEM (o original é `no_log`) | 3 |
 | 100200 / 100201 | Alertas ET SCAN + correlação de port scan (3+ SIDs distintos, mesma origem/destino, 10 s), T1046 | 3 / 10 |
+| 100110 / 100111 | `mshta.exe` → shell (T1218.005) / dump de LSASS via `comsvcs` MiniDump (T1003.001), [cenário 04](docs/cenarios/04-atomic-red-team.md) | 12 / 12 |
+| 100112 / 100113 | Escrita em Run/RunOnce / idem com executável em AppData, Temp ou Downloads (T1547.001), [cenário 05](docs/cenarios/05-persistencia.md) | 12 / 14 |
+| 100114 / 100115 | `schtasks /create` via Sysmon EID 1 / via Security 4688 (T1053.005), [cenário 05](docs/cenarios/05-persistencia.md) | 12 / 12 |
 | 100300 / 100301 | SQLi servida / + exfiltração (acima) | 12 / 15 |
 
 ---
@@ -145,12 +148,52 @@ de produção: allowlist por rota ou WAF.
 | [01](docs/cenarios/01-nmap-recon.md) | Reconhecimento: SYN scan com nmap | TA0007 · **T1046** Network Service Discovery | Suricata ET SCAN → 100200; correlação **100201** (nível 10) | ✅ Completo · correlação validada ao vivo · ⚠️ lacuna aberta: scan fora das portas das assinaturas |
 | [02](docs/cenarios/02-ssh-bruteforce.md) | Força bruta SSH (Hydra) | TA0006 · **T1110.001** Password Guessing · **T1078** Valid Accounts | Host: 5760 → **5763** (usuário válido), 5710 → **5712** (inexistente); rede: ET SCAN SSH | ✅ Completo · ⚠️ login bem-sucedido (5715) sem alerta, causa em aberto |
 | [03](docs/cenarios/03-web-dvwa.md) | SQL Injection (booleano + UNION) no DVWA | TA0001 · **T1190** Exploit Public-Facing Application | Host: **100300 / 100301** (regras locais); rede: ET WEB_SERVER | ✅ Completo · **lacuna fechada e validada ao vivo** |
+| [04](docs/cenarios/04-atomic-red-team.md) | Atomic Red Team no Windows Server: PowerShell codificado, mshta, dump de LSASS | TA0002 · **T1059.001** PowerShell · TA0005 · **T1218.005** Mshta · TA0006 · **T1003.001** LSASS Memory | Sysmon/4688: **100110** (mshta → shell, nível 12), **100111** (comsvcs MiniDump, nível 12); canal do Defender coletado → bloqueio visível (**62123** nível 12) | ✅ Completo · **lacuna de coleta fechada e validada ao vivo** |
+| [05](docs/cenarios/05-persistencia.md) | Persistência no Windows Server: Run key e Scheduled Task | TA0003 · **T1547.001** Registry Run Keys · **T1053.005** Scheduled Task | Sysmon/4688: **100112 / 100113** (Run key, nível 12 / 14 se em AppData/Temp), **100114 / 100115** (schtasks /create, nível 12); auditoria do 4698 ligada → nativa **60228** volta a disparar | ✅ Completo · **lacunas de geração e priorização fechadas e validadas ao vivo** |
+
+![Cenário 04 no Wazuh Threat Hunting: 100110 (mshta) e 100111 (LSASS) em nível 12, junto com 62123 (nível 12) e 62124 (nível 3) do Defender](docs/img/c04-eventos-mshta-lsass-defender.jpg)
+
+*Cenário 04: a mesma tela do SOC mostra a detecção **comportamental** (**100110**, mshta, e
+**100111**, dump de LSASS, ambas nível 12) e o **bloqueio do Defender**, agora visível
+(**62123**, nível 12, + **62124**). Isso só aparece porque o canal
+`Windows Defender/Operational` passou a ser coletado.*
+
+![Cenário 05 no Wazuh Threat Hunting: 100112 (12), 100113 (14), 100114 (12), 100115 (12) e 60228 (4) da validação ao vivo](docs/img/c05-eventos-persistencia.jpg)
+
+*Cenário 05: as 5 detecções de persistência ao vivo. Run key (**100112**, nível 12); Run key
+apontando para pasta gravável pelo usuário (**100113**, nível 14); tarefa agendada via Sysmon
+EID 1 (**100114**, nível 12) e via Security 4688 (**100115**, nível 12); e a nativa **60228**
+(nível 4), que voltou a disparar com a auditoria do 4698 ligada.*
+
+---
+
+## Pipeline de detecção em 4 camadas
+
+Um ataque só vira alerta útil se passar por quatro camadas. Cada cenário achou e fechou a sua
+lacuna numa camada diferente, e essa leitura une o projeto:
+
+```
+GERAR  →  COLETAR  →  DETECTAR  →  PRIORIZAR
+o host     o agente    alguma       o alerta sai num
+registra?  envia?      regra casa?  nível que o SOC olha?
+```
+
+| Camada | Lacuna encontrada | Como foi fechada |
+|---|---|---|
+| **Gerar** | **c05:** o EventID **4698** (tarefa agendada criada) não era gerado: auditoria *Other Object Access Events* desligada | auditoria ligada em `provision/windows/logging.ps1` (reprodutível) |
+| **Coletar** | **c04:** o canal `Windows Defender/Operational` não era coletado, e o bloqueio do dump de LSASS (1116/1117) **não chegava ao SIEM** | canal adicionado ao agente → **62123** (nível 12) / 62124 |
+| **Detectar** | **c05:** a regra nativa **60228** existia, mas ficava no escuro sem o 4698 · **c01/c02:** scan fora das portas das assinaturas e login SSH aceito (5715) sem alerta | c05: volta a disparar com a geração corrigida + regras comportamentais **100114/100115** · c01/c02: ⚠️ em aberto |
+| **Priorizar** | **c03:** SQLi **servida** em nível 6 (abaixo da tentativa) · **c04:** mshta assinado só em nível 3–4 · **c05:** Run key em nível 6, tarefa agendada ≤ 4 | **100300/100301** (6 → 12/15) · **100110** (→ 12) · **100112/100113** (6 → 12/14) e **100114/100115** (→ 12) |
+
+**Lição:** "a regra existe" não quer dizer que ela dispara. Antes de confiar numa detecção, é
+preciso provar as quatro camadas: o evento é gerado, coletado, casado **e** sai num nível que o
+SOC vê. Toda regra de correção foi validada **ao vivo**, não só no logtest.
 
 ---
 
 ## Descoberta recorrente: o ataque que funciona é o menos visível
 
-Nos três cenários, o **sucesso** do ataque gerou **menos** sinal que a tentativa:
+Nos cenários 01–03 (rede e web), o **sucesso** do ataque gerou **menos** sinal que a tentativa:
 
 | Cenário | Tentativa | Sucesso | O que aconteceu |
 |---|---|---|---|
@@ -183,7 +226,7 @@ comportamento posterior e cruzar sempre com o log do host.
 | SIEM | Wazuh 4.14.9 all-in-one |
 | Alvo web | Ubuntu 24.04 + DVWA 2.5 (Apache, PHP 8.3, MariaDB) |
 | Alvo Windows | Windows Server 2022 + Sysmon 15.22 (config sysmon-modular) + ScriptBlock/4688 |
-| Atacante | Kali Linux (nmap, hydra, navegador) |
+| Atacante | Kali Linux (nmap, hydra, navegador); pós-acesso no Windows com Atomic Red Team (commit fixado) |
 
 ## Como reproduzir
 
@@ -228,15 +271,19 @@ scripts/            helpers no host (lab-nat.ps1: isola/religa a NAT das VMs)
 
 ## Roadmap
 
-- **Cenários 04–05 (Windows):** Atomic Red Team e persistência (T1053 / T1547) contra o
-  Windows Server com Sysmon.
 - **XSS no DVWA:** cenário web separado do 03.
 - **Active-response:** bloqueio automático (ex.: `firewall-drop` na força bruta) e,
   depois de validadas as detecções, o Suricata em modo IPS.
+- **Persistência por serviço (T1543.003):** `sc create`/`New-Service` → System 7045 /
+  Security 4697 + Sysmon EID 1, terceira técnica proposta no planejamento do cenário 05.
+- **Equivalentes Sigma** das regras locais.
+- **Exceção local para o FP nativo 92041:** a regra de estoque (nível 10) casa todo
+  `reg add ... /d`, porque o bloco "base64" da regex pode ser vazio ([cenário 05](docs/cenarios/05-persistencia.md#5-observação-fp-nativo-92041-no-reg-add)).
+- **Extensão da regra de LSASS (100111) com Sysmon EID 10:** pegar o acesso ao `lsass.exe`
+  (GrantedAccess) quando o dump **não** for bloqueado pelo Defender.
 - Também levantados nas docs:
   - correlação de port scan por volume, sem depender de assinatura;
   - regra de "força bruta seguida de sessão da conta atacada";
-  - equivalentes Sigma das regras locais;
   - DVWA em `medium`/`high`;
   - cobertura de payload via POST (exige WAF ou log de aplicação).
 
