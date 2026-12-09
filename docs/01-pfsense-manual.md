@@ -24,7 +24,7 @@ console/shell do próprio pfSense.
    Get-Content  .\pfSense-CE-2.7.2-RELEASE-amd64.iso.gz.sha256   # devem ser iguais
    ```
 3. Descompacte o `.gz` numa pasta **dedicada e fora do OneDrive** (evita sincronizar
-   ~830 MB). Neste lab: `C:\Users\gutof\lab-isos\pfsense\pfSense-CE-2.7.2-RELEASE-amd64.iso`.
+   ~830 MB). Neste lab: `%USERPROFILE%\lab-isos\pfsense\pfSense-CE-2.7.2-RELEASE-amd64.iso`.
 
 > Baixe só do site oficial. O arquivo é tratado como dado não confiável até a
 > instalação — não execute nada de dentro dele no host.
@@ -42,8 +42,8 @@ Ajuste `$iso` para o caminho do seu download.
 ```powershell
 $vbox = "C:\Program Files\Oracle\VirtualBox\VBoxManage.exe"
 $vm   = "pfSense"
-$iso  = "C:\Users\gutof\lab-isos\pfsense\pfSense-CE-2.7.2-RELEASE-amd64.iso"   # <-- ajuste
-$disk = "C:\Users\gutof\VirtualBox VMs\$vm\$vm.vdi"
+$iso  = "$env:USERPROFILE\lab-isos\pfsense\pfSense-CE-2.7.2-RELEASE-amd64.iso"   # <-- ajuste
+$disk = "$env:USERPROFILE\VirtualBox VMs\$vm\$vm.vdi"
 
 # Criar e registrar a VM
 & $vbox createvm --name $vm --ostype "FreeBSD_64" --register
