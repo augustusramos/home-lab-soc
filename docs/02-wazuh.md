@@ -391,7 +391,8 @@ use` (a única ocorrência do dia é a das 12:36:28); cada stop levou ~30 s (o
 Arquivo versionado, instalado em `/var/ossec/etc/rules/home-lab-soc_rules.xml` (dono
 `wazuh:wazuh`, `660`) pelo provisionamento, desde 2026-11-26 (seção 3.7.3). O
 `rule_dir etc/rules` é carregado **depois** do ruleset padrão, o que permite o
-`overwrite`. IDs locais: 100100–100299.
+`overwrite`. IDs locais: 100100–100399 (100100–100115 host Windows, 100200/100201 rede,
+100300/100301 web), além do overwrite da 87701.
 
 | Regra | O quê | Nível |
 |---|---|---|
