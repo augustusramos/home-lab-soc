@@ -28,6 +28,13 @@ Set-Reg 'HKLM:\SOFTWARE\Microsoft\Windows\CurrentVersion\Policies\System\Audit' 
 if ($LASTEXITCODE -ne 0) { throw "auditpol falhou ($LASTEXITCODE)" }
 Write-Lab 'logging' 'auditoria de criação de processo (4688) com linha de comando'
 
+# 4698 (tarefa agendada criada) — subcategoria "Other Object Access Events".
+# Sem isso o EventID 4698 não é gerado e a regra nativa 60228 do Wazuh (nível 4,
+# criação de tarefa agendada) nunca dispara (cenário 05, achado de 2026-12-04).
+& auditpol.exe /set /subcategory:"{0CCE9227-69AE-11D9-BED3-505054503030}" /success:enable | Out-Null   # Other Object Access Events (4698-4702)
+if ($LASTEXITCODE -ne 0) { throw "auditpol (Other Object Access) falhou ($LASTEXITCODE)" }
+Write-Lab 'logging' 'auditoria de Other Object Access Events (4698: criação de tarefa agendada)'
+
 # Defender
 $mp = Get-MpPreference
 if ($RestoreDefender) {

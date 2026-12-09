@@ -250,3 +250,77 @@
   </rule>
 
 </group>
+
+<!-- ===================================================================== -->
+<!-- 6. Persistência no host (cenário 05 — Atomic Red Team)                  -->
+<!-- ===================================================================== -->
+<!--
+  Técnicas de persistência do cenário 05, ancoradas nos eventos REAIS de 2026-12-04.
+  Mesma convenção de barras duplicadas (\\\\ casa uma barra do Windows).
+
+  Run key (T1547.001): o ruleset de estoque já tem a cadeia 92300->92302
+  (0860-sysmon_id_13.xml), mas a escrita via reg.exe cai só em NÍVEL 6 (92302). A 100112
+  eleva QUALQUER escrita em ...\CurrentVersion\Run|RunOnce para 12, herdando o match de
+  targetObject da 92300 (hive-agnóstico: cobre HKCU, HKU\.DEFAULT, HKLM e WOW6432). A
+  100113 sobe para 14 quando o Details (o que será executado no logon) está em
+  Temp/AppData/Downloads — pasta gravável pelo usuário, padrão clássico de malware.
+  Visto ao vivo em 2026-12-04: T1547.001-1 escreveu HKU\.DEFAULT\...\Run\Atomic Red Team
+  (Details C:\Path\AtomicRedTeam.exe) e caiu em 92300->92302 (6); com a 100112 passa a 12.
+  Custo: softwares legítimos também gravam Run keys (FP possível) — por isso o Details em
+  pasta de usuário (100113, nível 14) é o indicador de alta confiança.
+  A 100113 é IRMÃ da 100112 (if_sid 92300), não filha: o Wazuh testa primeiro a irmã de
+  nível maior e, no empate, a carregada antes (a nativa). Como filha da 100112, ela
+  nunca rodava quando a nativa 92301 (.lnk/.vbs/.vba, 12) ou a 92303 (VNC, 12) ganhava o
+  empate com a 100112: AppData\evil.vbs ficava em 12 (provado no logtest de 2026-12-09).
+  Com nível 14 sob a 92300, ela é testada antes de todas.
+
+  Scheduled Task (T1053.005): detecção COMPORTAMENTAL, independente da auditoria. A criação
+  de tarefa via schtasks aparece na linha de comando tanto no Sysmon EID 1 (100114) quanto
+  no Security 4688 (100115 — auditoria de cmdline ligada em provision/windows/logging.ps1).
+  Exige schtasks + /create juntos, então /query e /delete (inclusive o cleanup do atomic)
+  NÃO casam. Complementa a regra nativa 60228 (nível 4), que depende do EventID 4698 — agora
+  habilitado via "Audit Other Object Access Events" no logging.ps1.
+-->
+<group name="local,windows,sysmon,persistence,">
+
+  <rule id="100112" level="12">
+    <if_sid>92300</if_sid>
+    <description>Persistência: escrita em chave Run/RunOnce ($(win.eventdata.targetObject)) para executar $(win.eventdata.details) (T1547.001)</description>
+    <mitre>
+      <id>T1547.001</id>
+    </mitre>
+    <group>attack,persistence,registry_run_key,</group>
+  </rule>
+
+  <rule id="100113" level="14">
+    <if_sid>92300</if_sid>
+    <field name="win.eventdata.details" type="pcre2">(?i)\\\\(AppData|Temp|Downloads)\\\\</field>
+    <description>Persistência: Run/RunOnce aponta para pasta gravável pelo usuário ($(win.eventdata.details)) — forte indício de malware (T1547.001)</description>
+    <mitre>
+      <id>T1547.001</id>
+    </mitre>
+    <group>attack,persistence,registry_run_key,</group>
+  </rule>
+
+  <rule id="100114" level="12">
+    <if_group>sysmon_event1</if_group>
+    <field name="win.eventdata.image" type="pcre2">(?i)\\\\schtasks\.exe$</field>
+    <field name="win.eventdata.commandLine" type="pcre2">(?i)/create</field>
+    <description>Persistência: criação de tarefa agendada via schtasks ($(win.eventdata.commandLine)) — Sysmon EID 1 (T1053.005)</description>
+    <mitre>
+      <id>T1053.005</id>
+    </mitre>
+    <group>attack,persistence,scheduled_task,</group>
+  </rule>
+
+  <rule id="100115" level="12">
+    <if_sid>67027</if_sid>
+    <field name="win.eventdata.commandLine" type="pcre2">(?i)(?=.*schtasks)(?=.*/create)</field>
+    <description>Persistência: criação de tarefa agendada via schtasks na linha de comando — Security 4688 (T1053.005)</description>
+    <mitre>
+      <id>T1053.005</id>
+    </mitre>
+    <group>attack,persistence,scheduled_task,</group>
+  </rule>
+
+</group>
